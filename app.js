@@ -204,17 +204,25 @@
 
   async function deleteAuditRecord(id) {
     const entry = await getAuditRecord(id);
+    const photoUrls = entry ? Object.values(entry.responses || {}).flatMap((response) => [
+      ...(response.findingEntries || []).flatMap((finding) => finding.photos || []),
+      ...(response.photos || []),
+      ...(response.closurePhotos || []),
+    ]) : [];
     if (cloudReady) {
-      const photoUrls = entry ? Object.values(entry.responses || {}).flatMap((response) => [
-        ...(response.findingEntries || []).flatMap((finding) => finding.photos || []),
-        ...(response.photos || []),
-        ...(response.closurePhotos || []),
-      ]) : [];
       await deleteStoredPhotos(photoUrls);
       const { error } = await cloudClient.from("audits").delete().eq("id", id);
       if (error) throw error;
+      await dbRequest("readwrite", (store) => store.delete(id));
+      return;
     }
-    await dbRequest("readwrite", (store) => store.delete(id));
+    await dbRequest("readwrite", (store) => store.put({
+      id,
+      _deleted: true,
+      _syncState: "pending-delete",
+      photoUrls,
+      updatedAt: new Date().toISOString(),
+    }));
   }
 
   function storagePathFromUrl(value) {
@@ -575,10 +583,13 @@
   }
   async function saveNow() {
     audit.updatedAt = new Date().toISOString();
+    audit._syncState = "pending";
     await dbRequest("readwrite", (store) => store.put(audit));
     if (cloudReady) {
       try {
         await saveCloudAudit(audit);
+        audit._syncState = "synced";
+        await dbRequest("readwrite", (store) => store.put(audit));
         updateCloudStatus("", "Cloud เชื่อมต่อแล้ว");
       } catch (error) {
         console.error("Unable to save shared audit", error);
@@ -606,9 +617,17 @@
   async function listAudits() {
     if (cloudListPromise) return cloudListPromise;
     cloudListPromise = (async () => {
-      const localResults = (await dbRequest("readonly", (store) => store.getAll())).map(normalizeAudit);
+      const localRows = await dbRequest("readonly", (store) => store.getAll());
+      const pendingDeletions = localRows.filter((entry) => entry?._deleted);
+      const localResults = localRows.filter((entry) => !entry?._deleted).map(normalizeAudit);
       if (!cloudReady) return localResults.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       try {
+        for (const tombstone of pendingDeletions) {
+          await deleteStoredPhotos(tombstone.photoUrls || []);
+          const { error: deleteError } = await cloudClient.from("audits").delete().eq("id", tombstone.id);
+          if (deleteError) throw deleteError;
+          await dbRequest("readwrite", (store) => store.delete(tombstone.id));
+        }
         const { data, error } = await cloudClient.from("audits").select("id,payload,updated_at").order("updated_at", { ascending: false });
         if (error) throw error;
         const merged = new Map();
@@ -616,17 +635,19 @@
           if (!row.payload) return;
           const entry = normalizeAudit(row.payload);
           if (!entry.updatedAt && row.updated_at) entry.updatedAt = row.updated_at;
+          entry._syncState = "synced";
           merged.set(entry.id, entry);
         });
         const uploads = [];
         localResults.forEach((entry) => {
           const remote = merged.get(entry.id);
-          if (!remote || String(entry.updatedAt || "") > String(remote.updatedAt || "")) {
+          if (entry._syncState === "pending" && (!remote || String(entry.updatedAt || "") > String(remote.updatedAt || ""))) {
             merged.set(entry.id, entry);
-            uploads.push(saveCloudAudit(entry));
+            uploads.push(saveCloudAudit(entry).then(() => { entry._syncState = "synced"; }));
           }
         });
         await Promise.all(uploads);
+        await Promise.all(localResults.filter((entry) => !merged.has(entry.id)).map((entry) => dbRequest("readwrite", (store) => store.delete(entry.id))));
         await Promise.all([...merged.values()].map((entry) => dbRequest("readwrite", (store) => store.put(entry))));
         updateCloudStatus("", "Cloud เชื่อมต่อแล้ว");
         return [...merged.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
@@ -644,6 +665,7 @@
   }
 
   function normalizeAudit(entry) {
+    if (entry?._deleted) return entry;
     if (!entry.meta) entry.meta = {};
     if (!entry.meta.title || LEGACY_AUDIT_TITLES.has(entry.meta.title)) entry.meta.title = DEFAULT_AUDIT_TITLE;
     if (!checklistSets[entry.meta.auditType]) entry.meta.auditType = "production";
@@ -809,6 +831,9 @@
     const sharedCurrent = audits.find((entry) => entry.id === audit.id);
     if (sharedCurrent && String(sharedCurrent.updatedAt || "") > String(audit.updatedAt || "")) {
       audit = sharedCurrent;
+      activateAuditChecklist();
+    } else if (!sharedCurrent && cloudReady && audit._syncState === "synced") {
+      audit = createAudit();
       activateAuditChecklist();
     }
     const currentStats = getStats();
