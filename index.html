@@ -8,12 +8,12 @@
     <title>KCG GHP Audit Report</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <script>try{document.documentElement.dataset.theme=localStorage.getItem("ghp-color-theme")||((matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light")}catch(e){document.documentElement.dataset.theme="light"}</script>
-    <link rel="stylesheet" href="styles.css?v=secure-login-1" />
+    <link rel="stylesheet" href="styles.css?v=secure-login-2" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
-    <script src="supabase-config.js?v=secure-login-1" defer></script>
-    <script src="data.js?v=secure-login-1" defer></script>
-    <script src="checklist-types.js?v=secure-login-1" defer></script>
-    <script src="app.js?v=secure-login-1" defer></script>
+    <script src="supabase-config.js?v=secure-login-2" defer></script>
+    <script src="data.js?v=secure-login-2" defer></script>
+    <script src="checklist-types.js?v=secure-login-2" defer></script>
+    <script src="app.js?v=secure-login-2" defer></script>
   </head>
   <body class="auth-required">
     <section class="auth-gate" id="authGate" aria-labelledby="authTitle">
@@ -21,13 +21,13 @@
         <img class="auth-logo" src="https://www.kcgcorporation.com/themes/default/assets/static/images/logo.svg" alt="KCG Corporation" />
         <span class="eyebrow">Quality System · Secure Access</span>
         <h1 id="authTitle">KCG GHP Audit Report</h1>
-        <p>เข้าสู่ระบบด้วยอีเมลบริษัท ระบบจะส่งลิงก์เข้าใช้งานให้ทางอีเมลโดยไม่ต้องตั้งรหัสผ่าน</p>
+        <p>ครั้งแรกให้ยืนยันอีเมลบริษัทผ่านลิงก์ที่ได้รับ หลังจากนั้นอุปกรณ์เดิมจะจดจำการเข้าสู่ระบบให้อัตโนมัติ</p>
         <form id="authForm" class="auth-form">
           <label class="field"><span>อีเมลบริษัท KCG</span><input id="authEmail" name="email" type="email" inputmode="email" autocomplete="email" required placeholder="name@kcgcorporation.com" /></label>
           <button class="button primary" id="authSubmit" type="submit">ส่งลิงก์เข้าสู่ระบบ</button>
         </form>
         <div class="auth-message" id="authMessage" role="status">อนุญาตเฉพาะอีเมล @kcgcorporation.com</div>
-        <small>ข้อมูลแบบตรวจและรูปหลักฐานได้รับการป้องกันด้วยสิทธิ์ผู้ใช้งานใน Supabase</small>
+        <small>หากเปลี่ยนอุปกรณ์ ล้างข้อมูลเบราว์เซอร์ หรือออกจากระบบ จะต้องยืนยันผ่านลิงก์อีกครั้งเพื่อความปลอดภัย</small>
       </div>
     </section>
     <header class="topbar">

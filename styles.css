@@ -430,6 +430,18 @@ body:not(.auth-required) > .auth-gate { display: none; }
 .admin-toolbar .button.secondary { color: white; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.25); }
 .admin-master-card { margin-bottom: 14px; padding: 22px; border-radius: 22px; background: white; box-shadow: 0 10px 28px rgba(42,43,46,.06); }
 .admin-master-card .card-heading p { margin: 3px 0 0; color: var(--muted); font-size: 9px; }
+.admin-users-card .card-heading > strong { color: var(--primary); font-size: 12px; }
+.admin-user-list { display: grid; gap: 8px; margin-top: 16px; }
+.admin-user-row { display: grid; grid-template-columns: 38px minmax(0,1fr) auto auto; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 15px; background: #fafaf8; }
+.admin-user-row.current { border-color: #9bcfc5; background: var(--primary-soft); }
+.admin-user-avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; background: var(--primary); color: #fff; font-size: 10px; font-weight: 700; }
+.admin-user-row b, .admin-user-row span, .admin-user-row small { display: block; min-width: 0; }
+.admin-user-row b { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.admin-user-row div:nth-child(2) > span { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.admin-user-row small { margin-top: 3px; color: var(--muted); font-size: 8px; }
+.admin-user-role { padding: 5px 9px; border-radius: 99px; background: #e8efed; color: var(--muted); font-size: 8px; }
+.admin-user-role.admin { background: #fff0ef; color: #b42318; }
+.admin-current-user { color: var(--primary); font-size: 8px; font-weight: 700; white-space: nowrap; }
 .admin-zone-card > .card-heading { align-items: center; }
 .admin-master-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
 .admin-master-grid > section { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: #fafaf8; }
@@ -583,6 +595,8 @@ body:not(.auth-required) > .auth-gate { display: none; }
   .admin-question .admin-delete-button { grid-column: 2; justify-self: end; }
   .admin-audit-list article { grid-template-columns: 1fr auto; }
   .admin-audit-list article .admin-delete-button { grid-column: 1 / -1; justify-self: end; }
+  .admin-user-row { grid-template-columns: 36px minmax(0,1fr) auto; }
+  .admin-user-row .admin-delete-button, .admin-current-user { grid-column: 2 / -1; justify-self: end; }
   .mobile-footer { left: 0; padding: 9px 15px; }
   .export-grid { grid-template-columns: 1fr; }
   .export-option { display: grid; grid-template-columns: 50px 1fr; align-items: center; }
@@ -1031,7 +1045,7 @@ body:not(.auth-required) > .auth-gate { display: none; }
   html[data-theme="dark"] .item-text { color: var(--ink); }
   html[data-theme="dark"] .sidebar,
   html[data-theme="dark"] .score-rail { background: rgba(27,29,33,.86); }
-  html[data-theme="dark"] :is(.auth-card,.form-card,.check-item,.dashboard-card,.dashboard-filter-card,.metric-card,.score-card,.admin-login-card,.admin-master-card,.admin-section,.admin-data-card,.admin-checklist-picker,.history-item,.modal) { color: var(--ink); background: var(--surface); }
+  html[data-theme="dark"] :is(.auth-card,.form-card,.check-item,.dashboard-card,.dashboard-filter-card,.metric-card,.score-card,.admin-login-card,.admin-master-card,.admin-section,.admin-data-card,.admin-checklist-picker,.admin-user-row,.history-item,.modal) { color: var(--ink); background: var(--surface); }
   html[data-theme="dark"] .auth-gate { background: radial-gradient(circle at 85% 10%, rgba(219,36,28,.12), transparent 24rem), var(--canvas); }
   html[data-theme="dark"] :is(.field input,.field textarea,.field select,.dashboard-filter-grid select,.dashboard-source-select select,.zone-checklist-field select,.admin-master-grid input,.zone-score-form input:not([type="checkbox"]),.admin-chart-row input,.admin-finding-inputs input,.admin-question textarea,.search-box,.icon-button,.button.secondary) { color: var(--ink); background: #292c31; border-color: var(--line); }
   html[data-theme="dark"] :is(.checklist-section-block > header,.finding-panel,.defect-card-head,.admin-section > header,.admin-master-grid > section,.zone-score-editor,.zone-score-na,.zone-score-record,.admin-chart-editor,.admin-chart-row,.admin-finding-inputs label,.admin-calculation-preview > span,.recent-audit,.severity-item,.dashboard-empty,.export-option,.profile-option) { color: var(--ink); background: #1d2024; border-color: var(--line); }

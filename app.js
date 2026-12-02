@@ -93,6 +93,8 @@
   const SETTINGS_KEY = "ghp-checklist-settings-v1";
   const THEME_KEY = "ghp-color-theme";
   const AUTH_CACHE_KEY = "ghp-secure-user-v1";
+  const VERIFIED_EMAIL_KEY = "ghp-verified-email-v1";
+  const AUTH_NOTICE_KEY = "ghp-auth-notice-v1";
   const ALLOWED_EMAIL_DOMAIN = "kcgcorporation.com";
   const PHOTO_REF_PREFIX = "storage://audit-photos/";
   const PHOTO_PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
@@ -116,6 +118,7 @@
   let cloudListPromise = null;
   let currentUser = null;
   let currentProfile = null;
+  let accessCheckTimer = null;
   const photoUrlCache = new Map();
 
   function updateCloudStatus(mode, text) {
@@ -137,16 +140,20 @@
       const { data: { session }, error: sessionError } = await cloudClient.auth.getSession();
       if (sessionError) throw sessionError;
       if (session?.user?.is_anonymous) {
+        await clearLocalSecureData();
         await cloudClient.auth.signOut({ scope: "local" });
         showAuthGate("กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", "");
         return false;
       }
       if (!session?.user) {
-        showAuthGate("กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", "");
+        const notice = localStorage.getItem(AUTH_NOTICE_KEY);
+        localStorage.removeItem(AUTH_NOTICE_KEY);
+        showAuthGate(notice || "กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", notice ? "error" : "");
         return false;
       }
       const email = String(session.user.email || "").toLowerCase();
       if (!isAllowedEmail(email)) {
+        await clearLocalSecureData();
         await cloudClient.auth.signOut({ scope: "local" });
         showAuthGate(`อนุญาตเฉพาะอีเมล @${ALLOWED_EMAIL_DOMAIN}`, "error");
         return false;
@@ -157,14 +164,16 @@
         .maybeSingle();
       if (profileError) throw profileError;
       if (!profile?.active) {
+        await clearLocalSecureData();
         await cloudClient.auth.signOut({ scope: "local" });
-        showAuthGate("บัญชีนี้ยังไม่ได้รับสิทธิ์เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "error");
+        showAuthGate("อีเมลนี้ไม่มีสิทธิ์เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "error");
         return false;
       }
       currentUser = session.user;
       currentProfile = profile;
       cloudUserId = session.user.id;
       isAdmin = profile.role === "admin";
+      localStorage.setItem(VERIFIED_EMAIL_KEY, email);
       await resetLocalAuditCacheForUser(cloudUserId);
       cloudReady = true;
       document.body.classList.remove("auth-required");
@@ -202,7 +211,41 @@
     }
   }
 
+  async function clearLocalSecureData() {
+    if (db) await dbRequest("readwrite", (store) => store.clear());
+    localStorage.removeItem(AUTH_CACHE_KEY);
+  }
+
+  async function validateCurrentAccess() {
+    if (!cloudReady || !currentUser?.id || !cloudClient) return;
+    try {
+      const { data, error } = await cloudClient.from("profiles")
+        .select("active,role")
+        .eq("user_id", currentUser.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (data?.active) return;
+      cloudReady = false;
+      await clearLocalSecureData();
+      localStorage.setItem(AUTH_NOTICE_KEY, "สิทธิ์ของอีเมลนี้ถูกยกเลิกแล้ว กรุณาติดต่อผู้ดูแลระบบ");
+      await cloudClient.auth.signOut({ scope: "local" });
+      location.reload();
+    } catch (error) {
+      console.error("Unable to revalidate access", error);
+    }
+  }
+
+  function startAccessMonitor() {
+    clearInterval(accessCheckTimer);
+    accessCheckTimer = setInterval(validateCurrentAccess, 60000);
+    window.addEventListener("focus", validateCurrentAccess);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") validateCurrentAccess();
+    });
+  }
+
   function bindAuthEvents() {
+    els.authEmail.value = localStorage.getItem(VERIFIED_EMAIL_KEY) || "";
     els.authForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const email = String(new FormData(els.authForm).get("email") || "").trim().toLowerCase();
@@ -221,7 +264,7 @@
           options: { shouldCreateUser: true, emailRedirectTo: redirectTo },
         });
         if (error) throw error;
-        showAuthGate("ส่งลิงก์แล้ว กรุณาเปิดอีเมลและกดลิงก์เข้าสู่ระบบ", "success");
+        showAuthGate("ส่งลิงก์ยืนยันแล้ว กรุณาเปิดอีเมลและกดลิงก์ในครั้งแรก อุปกรณ์นี้จะจดจำ Session หลังยืนยันสำเร็จ", "success");
       } catch (error) {
         console.error("Unable to send sign-in link", error);
         showAuthGate("ส่งลิงก์ไม่สำเร็จ กรุณาตรวจสอบอีเมลหรือลองใหม่", "error");
@@ -230,6 +273,21 @@
         els.authSubmit.textContent = "ส่งลิงก์เข้าสู่ระบบ";
       }
     });
+  }
+
+  async function listUserProfiles() {
+    if (!cloudReady || !isAdmin) return [];
+    const { data, error } = await cloudClient.from("profiles")
+      .select("user_id,email,display_name,role,active,created_at")
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function deleteUserProfile(userId) {
+    if (!cloudReady || !isAdmin || !userId || userId === cloudUserId) return;
+    const { error } = await cloudClient.from("profiles").delete().eq("user_id", userId);
+    if (error) throw error;
   }
 
   function settingsPayload() {
@@ -1165,7 +1223,7 @@
       </section>`;
       return;
     }
-    const audits = await listAudits();
+    const [audits, userProfiles] = await Promise.all([listAudits(), listUserProfiles()]);
     const adminSections = sectionsForType(adminChecklistType);
     const adminItems = itemsForType(adminChecklistType);
     const findingsTotal = audits.reduce((sum, entry) => sum + itemsForType(entry.meta?.auditType).filter((item) => FINDING_RULES[entry.responses?.[item.id]?.rating]).length, 0);
@@ -1182,8 +1240,14 @@
     const zoneScoreRows = [...dashboardManualData.zoneScores].sort((a, b) => `${b.month}|${b.site}|${b.zone}`.localeCompare(`${a.month}|${a.site}|${a.zone}`, "th", { numeric: true })).map((row) => `<article class="zone-score-record ${row.isNA ? "is-na" : ""}" data-zone-score-id="${escapeHtml(row.id)}"><div><b>${escapeHtml(row.site)} · ${escapeHtml(row.zone)}</b><span>${escapeHtml(formatAuditMonth(row.month))}${row.updatedAt ? ` · บันทึกล่าสุด ${escapeHtml(formatDate(row.updatedAt.slice(0, 10)))}` : ""}</span></div><strong>${row.isNA ? "N/A" : `${displayPercent(Number(row.score))}%`}</strong><small>${row.isNA ? "ไม่รวมคำนวณคะแนน Site" : "นำไปคำนวณ Dashboard"}</small><div><button type="button" class="admin-edit-button" data-admin-action="edit-zone-score">แก้ไข</button><button type="button" class="admin-delete-button" data-admin-action="delete-zone-score">ลบ</button></div></article>`).join("");
     const trendPreview = manualZoneSummary.trendData.map((point) => `<span>${escapeHtml(formatAuditMonthShort(point.month))}<b>${displayPercent(point.average)}%</b><small>${point.count} Zone</small></span>`).join("");
     const sitePreview = manualZoneSummary.siteData.map((point) => `<span>${escapeHtml(point.site)}<b>${displayPercent(point.average)}%</b><small>${point.count} Zone</small></span>`).join("");
+    const userRows = userProfiles.map((user) => {
+      const isCurrent = user.user_id === cloudUserId;
+      const roleLabel = user.role === "admin" ? "Admin" : "Auditor";
+      return `<article class="admin-user-row ${isCurrent ? "current" : ""}" data-admin-user="${escapeHtml(user.user_id)}"><div class="admin-user-avatar">${escapeHtml((user.display_name || user.email || "U").slice(0, 2).toUpperCase())}</div><div><b>${escapeHtml(user.display_name || user.email.split("@")[0])}</b><span>${escapeHtml(user.email)}</span><small>${roleLabel} · ยืนยันเมื่อ ${escapeHtml(formatDate(String(user.created_at || "").slice(0, 10)))}</small></div><strong class="admin-user-role ${user.role}">${roleLabel}</strong>${isCurrent ? `<span class="admin-current-user">บัญชีปัจจุบัน</span>` : `<button type="button" class="admin-delete-button" data-admin-action="delete-user">ลบสิทธิ์</button>`}</article>`;
+    }).join("");
     els.adminView.innerHTML = `<div class="admin-heading"><div><span class="eyebrow">Administration</span><h2>ระบบหลังบ้าน</h2><p>จัดการ Checklist และข้อมูลแบบตรวจในฐานข้อมูลส่วนกลาง</p></div><button type="button" class="button secondary" data-admin-action="logout">กลับ Dashboard</button></div>
       <section class="admin-metrics"><article><span>หมวดตรวจ</span><strong>${adminSections.length}</strong></article><article><span>คำถามชุดนี้</span><strong>${adminItems.length}</strong></article><article><span>แบบตรวจ</span><strong>${audits.length}</strong></article><article><span>ข้อบกพร่อง</span><strong>${findingsTotal}</strong></article><article><span>ฐานข้อมูล</span><strong>${cloudReady ? "Supabase" : "Offline"}</strong></article><article><span>แคชบนเครื่อง</span><strong>${storageText}</strong></article></section>
+      <section class="admin-master-card admin-users-card"><div class="card-heading"><div><span class="eyebrow">User access</span><h3>จัดการอีเมลผู้ใช้งาน</h3><p>ผู้ใช้ต้องยืนยันอีเมลบริษัทผ่านลิงก์ในครั้งแรก การลบสิทธิ์จะปฏิเสธการเข้าถึงข้อมูลทันที</p></div><strong>${userProfiles.length} บัญชี</strong></div><div class="admin-user-list">${userRows || `<div class="dashboard-empty compact">ยังไม่มีผู้ใช้ที่ยืนยันอีเมล</div>`}</div></section>
       <section class="admin-master-card admin-dashboard-data-card"><div class="card-heading admin-dashboard-heading"><div><span class="eyebrow">Dashboard data</span><h3>ข้อมูลกราฟ Dashboard</h3><p>บันทึกคะแนนราย Zone แล้วระบบจะคำนวณ Score Trend และ Site Comparison ให้อัตโนมัติ</p></div><label class="dashboard-source-select"><span>แหล่งข้อมูลกราฟ</span><select data-dashboard-source><option value="automatic" ${dashboardManualData.source === "automatic" ? "selected" : ""}>อัตโนมัติจากแบบตรวจ</option><option value="manual" ${dashboardManualData.source === "manual" ? "selected" : ""}>คะแนนราย Zone ที่ Admin บันทึก</option></select></label></div><div class="admin-dashboard-note ${dashboardManualData.source === "manual" ? "manual" : "automatic"}">${dashboardManualData.source === "manual" ? `Dashboard ใช้ ${manualZoneSummary.validRows.length} Zone ที่มีคะแนน · มี N/A ${manualZoneSummary.naCount} Zone ซึ่งไม่นำมาคำนวณค่าเฉลี่ย Site` : "Dashboard จะคำนวณกราฟจากแบบตรวจและตัวกรองโดยอัตโนมัติ ข้อมูลคะแนนราย Zone ที่บันทึกไว้จะยังถูกเก็บรักษา"}</div><section class="zone-score-editor"><header><div><h4>${dashboardZoneScoreDraft.id ? "แก้ไขคะแนนราย Zone" : "เพิ่มคะแนนราย Zone"}</h4><small>พื้นที่ที่ไม่มีการตรวจให้เลือก N/A ระบบจะไม่นำคะแนนนั้นมาคำนวณรวม</small></div></header><datalist id="adminDashboardSites">${dashboardSites.map((site) => `<option value="${escapeHtml(site)}"></option>`).join("")}</datalist><datalist id="adminDashboardZones">${dashboardZones.map((zone) => `<option value="${escapeHtml(zone)}"></option>`).join("")}</datalist><div class="zone-score-form"><label><span>ประจำเดือน</span><input type="month" data-zone-score-draft="month" value="${escapeHtml(dashboardZoneScoreDraft.month)}" /></label><label><span>Site</span><input list="adminDashboardSites" data-zone-score-draft="site" value="${escapeHtml(dashboardZoneScoreDraft.site)}" placeholder="เลือกหรือพิมพ์ Site" /></label><label><span>Zone</span><input list="adminDashboardZones" data-zone-score-draft="zone" value="${escapeHtml(dashboardZoneScoreDraft.zone)}" placeholder="เลือกหรือพิมพ์ Zone" /></label><label><span>คะแนน (%)</span><input type="number" min="0" max="100" step="0.1" data-zone-score-draft="score" value="${escapeHtml(dashboardZoneScoreDraft.score)}" placeholder="0–100" ${dashboardZoneScoreDraft.isNA ? "disabled" : ""} /></label><label class="zone-score-na"><input type="checkbox" data-zone-score-na ${dashboardZoneScoreDraft.isNA ? "checked" : ""} /><span>ไม่มีการตรวจ (N/A)</span></label><div class="zone-score-form-actions"><button type="button" class="button primary" data-admin-action="save-zone-score">${dashboardZoneScoreDraft.id ? "บันทึกการแก้ไข" : "บันทึกคะแนน"}</button>${dashboardZoneScoreDraft.id ? `<button type="button" class="button secondary" data-admin-action="cancel-zone-score">ยกเลิก</button>` : ""}</div></div></section><div class="zone-score-list">${zoneScoreRows || `<div class="dashboard-empty compact">ยังไม่มีคะแนนราย Zone ที่บันทึก</div>`}</div><div class="admin-dashboard-data-grid"><section class="admin-chart-editor score-trend-editor"><header><div><h4>Score Trend</h4><small>คำนวณจากคะแนน Zone รายเดือน · ไม่นับ N/A</small></div></header><div class="admin-calculation-preview">${trendPreview || `<div class="dashboard-empty compact">ยังไม่มีข้อมูลสำหรับคำนวณ</div>`}</div></section><section class="admin-chart-editor finding-mix-editor"><header><div><h4>Finding Mix</h4><small>จำนวนข้อบกพร่องแยกตามระดับ</small></div><button type="button" data-admin-action="save-finding-mix">บันทึก</button></header><div class="admin-finding-inputs">${["major", "minor", "observe"].map((rating) => `<label class="${rating}"><span>${FINDING_RULES[rating].label}</span><input type="number" min="0" step="1" data-finding-mix="${rating}" value="${escapeHtml(dashboardManualData.findingMix[rating])}" placeholder="0" /></label>`).join("")}</div></section><section class="admin-chart-editor site-comparison-editor"><header><div><h4>Site Comparison</h4><small>ค่าเฉลี่ยคะแนน Zone ของแต่ละ Site · ไม่นับ N/A</small></div></header><div class="admin-calculation-preview site-preview">${sitePreview || `<div class="dashboard-empty compact">ยังไม่มีข้อมูลสำหรับคำนวณ</div>`}</div></section></div></section>
       <section class="admin-checklist-picker"><label class="field"><span>เลือกชุดคำถามที่ต้องการจัดการ</span><select data-admin-checklist-type>${Object.entries(checklistSets).map(([type, checklist]) => `<option value="${escapeHtml(type)}" ${adminChecklistType === type ? "selected" : ""}>${escapeHtml(checklist.label)} · ${itemsForType(type).length} ข้อ</option>`).join("")}</select></label></section>
       <section class="admin-toolbar"><div><h3>จัดการคำถาม · ${escapeHtml(auditTypeLabel(adminChecklistType))}</h3><p>แก้ข้อความ เพิ่ม หรือลบคำถามในชุดที่เลือกได้ทันที</p></div><div><button type="button" class="button secondary" data-admin-action="export">สำรองข้อมูลระบบ</button><button type="button" class="button secondary" data-admin-action="reset">คืนคำถามเริ่มต้น</button><button type="button" class="button primary" data-admin-action="add-section">+ เพิ่มหมวด</button></div></section>
@@ -2101,6 +2165,22 @@
         showToast("ดาวน์โหลดข้อมูลระบบแล้ว");
         return;
       }
+      if (action === "delete-user") {
+        const userElement = button.closest("[data-admin-user]");
+        const userId = userElement?.dataset.adminUser;
+        const email = userElement?.querySelector("div:nth-child(2) > span")?.textContent?.trim() || "อีเมลนี้";
+        if (!userId || userId === cloudUserId) return;
+        if (!confirm(`ลบสิทธิ์ ${email} หรือไม่? ผู้ใช้นี้จะถูกปฏิเสธการเข้าระบบและเข้าถึงข้อมูลส่วนกลางทันที`)) return;
+        try {
+          await deleteUserProfile(userId);
+          await renderAdmin();
+          showToast(`ลบสิทธิ์ ${email} แล้ว`);
+        } catch (error) {
+          console.error(error);
+          showToast("ไม่สามารถลบสิทธิ์ผู้ใช้ได้");
+        }
+        return;
+      }
       if (action === "reset") {
         if (!confirm("คืนคำถามและตัวเลือกข้อมูลทั้งหมดเป็นค่าเริ่มต้นหรือไม่? ข้อมูลคำตอบเดิมจะยังคงอยู่")) return;
         checklistSets = JSON.parse(JSON.stringify(DEFAULT_CHECKLISTS));
@@ -2400,6 +2480,7 @@
       await cacheAuditPhotoUrls(audit);
       activateAuditChecklist();
       bindEvents();
+      startAccessMonitor();
       navigate("dashboard");
     } catch (error) {
       console.error(error);

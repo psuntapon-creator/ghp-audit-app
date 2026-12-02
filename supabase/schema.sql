@@ -139,18 +139,22 @@ alter table public.app_settings enable row level security;
 revoke all on public.profiles from anon, authenticated;
 revoke all on public.audits from anon, authenticated;
 revoke all on public.app_settings from anon, authenticated;
-grant select on public.profiles to authenticated;
+grant select, delete on public.profiles to authenticated;
 grant select, insert, update, delete on public.audits to authenticated;
 grant select, insert, update on public.app_settings to authenticated;
 
 drop policy if exists "users read own profile" on public.profiles;
 drop policy if exists "admins read profiles" on public.profiles;
+drop policy if exists "admins delete profiles" on public.profiles;
 create policy "users read own profile" on public.profiles
   for select to authenticated
   using ((select auth.uid()) = user_id and private.is_active_user());
 create policy "admins read profiles" on public.profiles
   for select to authenticated
   using (private.is_admin());
+create policy "admins delete profiles" on public.profiles
+  for delete to authenticated
+  using (private.is_admin() and user_id <> (select auth.uid()));
 
 drop policy if exists "authenticated read audits" on public.audits;
 drop policy if exists "authenticated insert audits" on public.audits;
