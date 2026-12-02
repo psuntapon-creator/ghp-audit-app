@@ -92,8 +92,10 @@
   const STORE_NAME = "audits";
   const SETTINGS_KEY = "ghp-checklist-settings-v1";
   const THEME_KEY = "ghp-color-theme";
-  const ADMIN_SALT = "ghp-admin-v1:";
-  const ADMIN_HASH = "632310defa63789305fed1b53d19186894a126dee092d4070e8d238b4023d728";
+  const AUTH_CACHE_KEY = "ghp-secure-user-v1";
+  const ALLOWED_EMAIL_DOMAIN = "kcgcorporation.com";
+  const PHOTO_REF_PREFIX = "storage://audit-photos/";
+  const PHOTO_PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
 
   const els = {};
   let db;
@@ -107,11 +109,14 @@
   let saveTimer;
   let checklistSaveTimer;
   let toastTimer;
-  let isAdmin = sessionStorage.getItem("ghp-admin-session") === "active";
+  let isAdmin = false;
   let cloudClient = null;
   let cloudUserId = "";
   let cloudReady = false;
   let cloudListPromise = null;
+  let currentUser = null;
+  let currentProfile = null;
+  const photoUrlCache = new Map();
 
   function updateCloudStatus(mode, text) {
     if (!els.cloudStatus) return;
@@ -122,32 +127,109 @@
   async function initCloudDatabase() {
     const config = window.GHP_SUPABASE || {};
     if (!config.url || !config.publishableKey || !window.supabase?.createClient) {
-      updateCloudStatus("offline", "โหมดออฟไลน์");
+      showAuthGate("ระบบยืนยันตัวตนยังไม่พร้อม กรุณาติดต่อผู้ดูแล", "error");
       return false;
     }
-    updateCloudStatus("connecting", "กำลังเชื่อมต่อ Cloud");
     try {
       cloudClient = window.supabase.createClient(config.url, config.publishableKey, {
-        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
       });
-      let { data: { session } } = await cloudClient.auth.getSession();
-      if (!session) {
-        const { data, error } = await cloudClient.auth.signInAnonymously();
-        if (error) throw error;
-        session = data.session;
+      const { data: { session }, error: sessionError } = await cloudClient.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (session?.user?.is_anonymous) {
+        await cloudClient.auth.signOut({ scope: "local" });
+        showAuthGate("กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", "");
+        return false;
       }
-      cloudUserId = session?.user?.id || "";
-      if (!cloudUserId) throw new Error("Supabase anonymous session is unavailable");
+      if (!session?.user) {
+        showAuthGate("กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", "");
+        return false;
+      }
+      const email = String(session.user.email || "").toLowerCase();
+      if (!isAllowedEmail(email)) {
+        await cloudClient.auth.signOut({ scope: "local" });
+        showAuthGate(`อนุญาตเฉพาะอีเมล @${ALLOWED_EMAIL_DOMAIN}`, "error");
+        return false;
+      }
+      const { data: profile, error: profileError } = await cloudClient.from("profiles")
+        .select("user_id,email,display_name,role,active")
+        .eq("user_id", session.user.id)
+        .maybeSingle();
+      if (profileError) throw profileError;
+      if (!profile?.active) {
+        await cloudClient.auth.signOut({ scope: "local" });
+        showAuthGate("บัญชีนี้ยังไม่ได้รับสิทธิ์เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "error");
+        return false;
+      }
+      currentUser = session.user;
+      currentProfile = profile;
+      cloudUserId = session.user.id;
+      isAdmin = profile.role === "admin";
+      await resetLocalAuditCacheForUser(cloudUserId);
       cloudReady = true;
+      document.body.classList.remove("auth-required");
+      const initials = (profile.display_name || email).trim().slice(0, 2).toUpperCase();
+      if (els.userButton) {
+        els.userButton.textContent = initials || "KCG";
+        els.userButton.title = `${profile.display_name || email} · ${isAdmin ? "Admin" : "Auditor"}`;
+      }
       updateCloudStatus("", "Cloud เชื่อมต่อแล้ว");
       return true;
     } catch (error) {
       console.error("Unable to connect Supabase", error);
-      cloudClient = null;
       cloudReady = false;
-      updateCloudStatus("offline", "Cloud ไม่พร้อม · ออฟไลน์");
+      showAuthGate("ไม่สามารถตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง", "error");
       return false;
     }
+  }
+
+  function isAllowedEmail(email) {
+    return String(email || "").trim().toLowerCase().endsWith(`@${ALLOWED_EMAIL_DOMAIN}`);
+  }
+
+  function showAuthGate(message, mode = "") {
+    document.body.classList.add("auth-required");
+    if (!els.authMessage) return;
+    els.authMessage.textContent = message;
+    els.authMessage.className = `auth-message ${mode}`.trim();
+  }
+
+  async function resetLocalAuditCacheForUser(userId) {
+    const previousUser = localStorage.getItem(AUTH_CACHE_KEY);
+    if (previousUser !== userId) {
+      await dbRequest("readwrite", (store) => store.clear());
+      localStorage.setItem(AUTH_CACHE_KEY, userId);
+    }
+  }
+
+  function bindAuthEvents() {
+    els.authForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const email = String(new FormData(els.authForm).get("email") || "").trim().toLowerCase();
+      if (!isAllowedEmail(email)) {
+        showAuthGate(`กรุณาใช้อีเมล @${ALLOWED_EMAIL_DOMAIN} เท่านั้น`, "error");
+        els.authEmail.focus();
+        return;
+      }
+      els.authSubmit.disabled = true;
+      els.authSubmit.textContent = "กำลังส่งลิงก์...";
+      showAuthGate("กำลังส่งลิงก์เข้าสู่ระบบ", "");
+      try {
+        const redirectTo = `${location.origin}${location.pathname}`;
+        const { error } = await cloudClient.auth.signInWithOtp({
+          email,
+          options: { shouldCreateUser: true, emailRedirectTo: redirectTo },
+        });
+        if (error) throw error;
+        showAuthGate("ส่งลิงก์แล้ว กรุณาเปิดอีเมลและกดลิงก์เข้าสู่ระบบ", "success");
+      } catch (error) {
+        console.error("Unable to send sign-in link", error);
+        showAuthGate("ส่งลิงก์ไม่สำเร็จ กรุณาตรวจสอบอีเมลหรือลองใหม่", "error");
+      } finally {
+        els.authSubmit.disabled = false;
+        els.authSubmit.textContent = "ส่งลิงก์เข้าสู่ระบบ";
+      }
+    });
   }
 
   function settingsPayload() {
@@ -179,7 +261,8 @@
       audit_date: entry.meta?.auditDate || null,
       audit_type: entry.meta?.auditType || "production",
       status: entry.status || "draft",
-      created_by: cloudUserId || null,
+      created_by: entry._createdBy || cloudUserId || null,
+      updated_by: cloudUserId || null,
       updated_at: entry.updatedAt || new Date().toISOString(),
     };
   }
@@ -188,17 +271,24 @@
     if (!cloudReady) return;
     const { error } = await cloudClient.from("audits").upsert(cloudAuditRow(entry));
     if (error) throw error;
+    entry._createdBy ||= cloudUserId;
   }
 
   async function getAuditRecord(id) {
     const local = await dbRequest("readonly", (store) => store.get(id));
-    if (local) return normalizeAudit(local);
+    if (local) {
+      const entry = normalizeAudit(local);
+      await cacheAuditPhotoUrls(entry);
+      return entry;
+    }
     if (!cloudReady) return null;
-    const { data, error } = await cloudClient.from("audits").select("payload").eq("id", id).maybeSingle();
+    const { data, error } = await cloudClient.from("audits").select("payload,created_by").eq("id", id).maybeSingle();
     if (error) throw error;
     if (!data?.payload) return null;
     const entry = normalizeAudit(data.payload);
+    entry._createdBy = data.created_by || entry._createdBy || "";
     await dbRequest("readwrite", (store) => store.put(entry));
+    await cacheAuditPhotoUrls(entry);
     return entry;
   }
 
@@ -226,7 +316,9 @@
   }
 
   function storagePathFromUrl(value) {
-    if (typeof value !== "string" || !value.includes("/storage/v1/object/public/audit-photos/")) return "";
+    if (typeof value !== "string") return "";
+    if (value.startsWith(PHOTO_REF_PREFIX)) return decodeURIComponent(value.slice(PHOTO_REF_PREFIX.length));
+    if (!value.includes("/storage/v1/object/public/audit-photos/")) return "";
     try {
       const marker = "/storage/v1/object/public/audit-photos/";
       return decodeURIComponent(new URL(value).pathname.split(marker)[1] || "");
@@ -241,6 +333,36 @@
     if (!paths.length) return;
     const { error } = await cloudClient.storage.from("audit-photos").remove(paths);
     if (error) throw error;
+    (values || []).forEach((value) => photoUrlCache.delete(value));
+  }
+
+  function photoDisplayUrl(value) {
+    if (!String(value || "").startsWith(PHOTO_REF_PREFIX)) return value || PHOTO_PLACEHOLDER;
+    return photoUrlCache.get(value)?.url || PHOTO_PLACEHOLDER;
+  }
+
+  function auditPhotoValues(entry) {
+    return Object.values(entry?.responses || {}).flatMap((response) => [
+      ...(response.findingEntries || []).flatMap((finding) => finding.photos || []),
+      ...(response.photos || []),
+      ...(response.closurePhotos || []),
+    ]);
+  }
+
+  async function cacheAuditPhotoUrls(entry) {
+    if (!cloudReady || !entry) return;
+    const refs = [...new Set(auditPhotoValues(entry).filter((value) => String(value || "").startsWith(PHOTO_REF_PREFIX)))];
+    await Promise.all(refs.map(async (ref) => {
+      const cached = photoUrlCache.get(ref);
+      if (cached?.expiresAt > Date.now()) return;
+      const path = storagePathFromUrl(ref);
+      const { data, error } = await cloudClient.storage.from("audit-photos").createSignedUrl(path, 3600);
+      if (error) {
+        console.error("Unable to sign audit photo", error);
+        return;
+      }
+      photoUrlCache.set(ref, { url: data.signedUrl, expiresAt: Date.now() + 50 * 60 * 1000 });
+    }));
   }
 
   function normalizeDashboardManualData(value) {
@@ -447,7 +569,7 @@
         area: "",
         auditDate: today(),
         auditMonth: today().slice(0, 7),
-        auditor: "",
+        auditor: currentProfile?.display_name || currentProfile?.email || "",
         auditee: "",
       },
       responses,
@@ -493,11 +615,14 @@
         const remote = data?.payload || null;
         const localTime = Date.parse(saved?.updatedAt || "") || 0;
         const remoteTime = Date.parse(remote?.updatedAt || data?.updated_at || "") || 0;
-        if (remote && remoteTime >= localTime) {
+        if (remote && (!isAdmin || remoteTime >= localTime)) {
           saved = remote;
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(remote));
-        } else if (saved) {
+        } else if (saved && isAdmin) {
           await saveCloudSettings(saved);
+        } else if (remote) {
+          saved = remote;
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(remote));
         }
       } catch (error) {
         console.error("Unable to sync checklist settings", error);
@@ -547,7 +672,7 @@
       });
     });
     activateChecklist(activeChecklistType);
-    if (cloudReady && !saved) {
+    if (cloudReady && !saved && isAdmin) {
       const initialSettings = settingsPayload();
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(initialSettings));
       await saveCloudSettings(initialSettings);
@@ -628,13 +753,14 @@
           if (deleteError) throw deleteError;
           await dbRequest("readwrite", (store) => store.delete(tombstone.id));
         }
-        const { data, error } = await cloudClient.from("audits").select("id,payload,updated_at").order("updated_at", { ascending: false });
+        const { data, error } = await cloudClient.from("audits").select("id,payload,created_by,updated_at").order("updated_at", { ascending: false });
         if (error) throw error;
         const merged = new Map();
         (data || []).forEach((row) => {
           if (!row.payload) return;
           const entry = normalizeAudit(row.payload);
           if (!entry.updatedAt && row.updated_at) entry.updatedAt = row.updated_at;
+          entry._createdBy = row.created_by || entry._createdBy || "";
           entry._syncState = "synced";
           merged.set(entry.id, entry);
         });
@@ -798,8 +924,8 @@
       `<button class="nav-item nav-main defect-entry-nav ${defectEntryMode && checklistActive ? "active" : ""}" data-nav-action="enter-defect" data-short="กรอกข้อบกพร่อง"><span class="nav-number">＋</span><span class="nav-label">กรอกข้อบกพร่อง</span><span class="nav-progress">บันทึกสิ่งที่พบ</span></button>`,
       `<button class="nav-item nav-main ${currentStep === "defects" ? "active" : ""} ${findings.length && !openFindings ? "complete" : ""}" data-step="defects" data-short="ตอบข้อบกพร่อง"><span class="nav-number">!</span><span class="nav-label">ตอบกลับข้อบกพร่อง</span><span class="nav-progress">${openFindings ? `${openFindings} เปิด` : findings.length ? "ปิดครบ" : "ยังไม่มี"}</span></button>`,
       `<button class="nav-item nav-main print-nav" data-nav-action="print-blank" data-short="พิมพ์ฟอร์ม"><span class="nav-number">▤</span><span class="nav-label">พิมพ์ฟอร์มเปล่า</span><span class="nav-progress">พร้อมพิมพ์</span></button>`,
-      `<button class="nav-item nav-main admin-nav ${currentStep === "admin" ? "active" : ""}" data-step="admin" data-short="Admin"><span class="nav-number">${isAdmin ? "⚙" : "▣"}</span><span class="nav-label">ผู้ดูแลระบบ</span><span class="nav-progress">${isAdmin ? "เข้าใช้งาน" : "ล็อก"}</span></button>`,
     ];
+    if (isAdmin) items.push(`<button class="nav-item nav-main admin-nav ${currentStep === "admin" ? "active" : ""}" data-step="admin" data-short="Admin"><span class="nav-number">⚙</span><span class="nav-label">ผู้ดูแลระบบ</span><span class="nav-progress">เข้าใช้งาน</span></button>`);
     els.sectionNav.innerHTML = items.join("");
   }
 
@@ -939,7 +1065,7 @@
       const entrySummary = entryStats(entry);
       const entryFindings = entrySummary.counts.major + entrySummary.counts.minor + entrySummary.counts.observe;
       const entryAuditor = entry.meta?.auditor?.trim() || "ยังไม่ระบุ";
-      return `<article class="recent-audit ${entry.id === audit.id ? "active" : ""}" data-audit-id="${escapeHtml(entry.id)}"><button type="button" class="recent-audit-open" data-recent-action="open" aria-label="เปิดแบบตรวจ ${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")} ผู้กรอก ${escapeHtml(entryAuditor)}"><span class="recent-date">${escapeHtml(formatDate(entry.meta?.auditDate))}</span><span><b>${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")}</b><small>${escapeHtml(auditTypeLabel(entry.meta?.auditType))} · ${escapeHtml(entry.meta?.site || "ยังไม่ระบุ Site")} · ${escapeHtml(entry.meta?.department || "—")} · ${entrySummary.answered}/${entrySummary.total} ข้อ</small><small class="recent-auditor">ผู้กรอก: ${escapeHtml(entryAuditor)}</small></span><span class="recent-result"><b>${displayPercent(entrySummary.percent)}${entrySummary.percent === null ? "" : "%"}</b><small>${entryFindings} ข้อพบ</small></span></button><div class="recent-audit-actions"><button type="button" class="recent-edit-button" data-recent-action="edit">แก้ไข</button><button type="button" class="recent-delete-button" data-recent-action="delete">ลบ</button></div></article>`;
+      return `<article class="recent-audit ${entry.id === audit.id ? "active" : ""}" data-audit-id="${escapeHtml(entry.id)}"><button type="button" class="recent-audit-open" data-recent-action="open" aria-label="เปิดแบบตรวจ ${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")} ผู้กรอก ${escapeHtml(entryAuditor)}"><span class="recent-date">${escapeHtml(formatDate(entry.meta?.auditDate))}</span><span><b>${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")}</b><small>${escapeHtml(auditTypeLabel(entry.meta?.auditType))} · ${escapeHtml(entry.meta?.site || "ยังไม่ระบุ Site")} · ${escapeHtml(entry.meta?.department || "—")} · ${entrySummary.answered}/${entrySummary.total} ข้อ</small><small class="recent-auditor">ผู้กรอก: ${escapeHtml(entryAuditor)}</small></span><span class="recent-result"><b>${displayPercent(entrySummary.percent)}${entrySummary.percent === null ? "" : "%"}</b><small>${entryFindings} ข้อพบ</small></span></button><div class="recent-audit-actions"><button type="button" class="recent-edit-button" data-recent-action="edit">แก้ไข</button>${isAdmin ? `<button type="button" class="recent-delete-button" data-recent-action="delete">ลบ</button>` : ""}</div></article>`;
     };
     const sortedRecentGroups = [...recentGroups.entries()].sort(([monthA], [monthB]) => monthA === "unspecified" ? 1 : monthB === "unspecified" ? -1 : monthB.localeCompare(monthA));
 
@@ -1004,23 +1130,16 @@
         return `<article class="defect-card ${response.rating} ${response.actionStatus === "closed" ? "is-closed" : ""}" data-defect-id="${item.id}">
           <header class="defect-card-head"><div><span class="severity-badge ${response.rating}">${rule.label}</span><b>Requirement ${item.id}</b><small>${escapeHtml(sectionShortTitle(section))}</small></div><span class="sla-label">ภายใน ${rule.deadline}</span></header>
           <div class="defect-requirement"><span>สิ่งที่ต้องตรวจสอบ</span><p>${escapeHtml(item.text).replace(/\n/g, "<br>")}</p></div>
-          <div class="defect-evidence"><span>ข้อค้นพบ / หลักฐาน</span><div class="defect-evidence-list">${evidenceEntries.length ? evidenceEntries.map((entry, entryIndex) => `<article><b>รายการที่ ${entryIndex + 1}</b><p>${escapeHtml(entry.note || "ยังไม่ได้ระบุรายละเอียดข้อค้นพบ")}</p>${entry.photos.length ? `<div class="defect-photo-row">${entry.photos.map((photo, photoIndex) => `<img src="${escapeHtml(photo)}" alt="รูปหลักฐานข้อ ${item.id} รายการที่ ${entryIndex + 1} รูปที่ ${photoIndex + 1}" />`).join("")}</div>` : ""}</article>`).join("") : `<p>ยังไม่ได้ระบุรายละเอียดข้อค้นพบ</p>`}</div></div>
+          <div class="defect-evidence"><span>ข้อค้นพบ / หลักฐาน</span><div class="defect-evidence-list">${evidenceEntries.length ? evidenceEntries.map((entry, entryIndex) => `<article><b>รายการที่ ${entryIndex + 1}</b><p>${escapeHtml(entry.note || "ยังไม่ได้ระบุรายละเอียดข้อค้นพบ")}</p>${entry.photos.length ? `<div class="defect-photo-row">${entry.photos.map((photo, photoIndex) => `<img src="${escapeHtml(photoDisplayUrl(photo))}" alt="รูปหลักฐานข้อ ${item.id} รายการที่ ${entryIndex + 1} รูปที่ ${photoIndex + 1}" />`).join("")}</div>` : ""}</article>`).join("") : `<p>ยังไม่ได้ระบุรายละเอียดข้อค้นพบ</p>`}</div></div>
           <div class="corrective-grid">
             <label class="field"><span>ผู้รับผิดชอบ</span><input data-corrective="responsibility" value="${escapeHtml(response.responsibility)}" placeholder="ชื่อหรือหน่วยงาน" /></label>
             <label class="field"><span>กำหนดเสร็จ</span><input type="date" data-corrective="targetDate" value="${escapeHtml(targetValue)}" /></label>
             <label class="field"><span>สถานะ</span><select data-corrective="actionStatus">${Object.entries(ACTION_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${response.actionStatus === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
             <label class="field full"><span>การแก้ไขและป้องกันการเกิดซ้ำ</span><textarea data-corrective="correctiveAction" placeholder="อธิบายสิ่งที่ดำเนินการแก้ไข...">${escapeHtml(response.correctiveAction)}</textarea></label>
           </div>
-          <div class="closure-attachments"><div><span>รูปหลังแก้ไข</span><small>ถ่ายรูปใหม่ หรือเลือกรูปที่มีอยู่ในเครื่องเพื่อยืนยันผลการดำเนินการ</small></div><div class="attachment-row"><label class="attach-button camera-button">📷 ถ่ายรูปหลังแก้ไข<input type="file" accept="image/*" capture="environment" data-closure-photo /></label><label class="attach-button file-button">🖼 เลือกรูปจากเครื่อง/ไฟล์<input type="file" accept="image/*" multiple data-closure-photo-file /></label>${(response.closurePhotos || []).map((photo, index) => `<span class="photo-wrap"><img class="photo-thumb" src="${escapeHtml(photo)}" alt="รูปหลังแก้ไขข้อ ${item.id}" /><button type="button" class="photo-remove" data-closure-remove="${index}" aria-label="ลบรูปหลังแก้ไข">×</button></span>`).join("")}</div></div>
+          <div class="closure-attachments"><div><span>รูปหลังแก้ไข</span><small>ถ่ายรูปใหม่ หรือเลือกรูปที่มีอยู่ในเครื่องเพื่อยืนยันผลการดำเนินการ</small></div><div class="attachment-row"><label class="attach-button camera-button">📷 ถ่ายรูปหลังแก้ไข<input type="file" accept="image/*" capture="environment" data-closure-photo /></label><label class="attach-button file-button">🖼 เลือกรูปจากเครื่อง/ไฟล์<input type="file" accept="image/*" multiple data-closure-photo-file /></label>${(response.closurePhotos || []).map((photo, index) => `<span class="photo-wrap"><img class="photo-thumb" src="${escapeHtml(photoDisplayUrl(photo))}" alt="รูปหลังแก้ไขข้อ ${item.id}" /><button type="button" class="photo-remove" data-closure-remove="${index}" aria-label="ลบรูปหลังแก้ไข">×</button></span>`).join("")}</div></div>
         </article>`;
       }).join("")}</div>` : `<div class="dashboard-empty defect-empty"><div class="empty-icon">✓</div><h3>ยังไม่มีข้อบกพร่องที่ต้องตอบกลับ</h3><p>เมื่อเลือกระดับ Observe, Minor หรือ Major ในแบบตรวจ รายการจะแสดงที่หน้านี้อัตโนมัติ</p><button type="button" class="button primary" data-defect-action="audit">ไปกรอกแบบตรวจ</button></div>`}`;
-  }
-
-  async function verifyAdminPassword(password) {
-    const bytes = new TextEncoder().encode(`${ADMIN_SALT}${password}`);
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    const hex = [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
-    return hex === ADMIN_HASH;
   }
 
   function nextItemId(section, type = adminChecklistType) {
@@ -1040,10 +1159,9 @@
   async function renderAdmin() {
     if (!isAdmin) {
       els.adminView.innerHTML = `<section class="admin-login-card">
-        <div class="admin-lock">▣</div><span class="eyebrow">Restricted area</span><h2>เข้าสู่ระบบผู้ดูแล</h2>
-        <p>ผู้ตรวจทั่วไปไม่ต้อง Login ส่วนเมนูนี้ใช้สำหรับจัดการคำถามและข้อมูลระบบส่วนกลาง</p>
-        <form data-admin-login><label class="field"><span>รหัสผู้ดูแลระบบ</span><input type="password" name="adminPassword" autocomplete="current-password" required placeholder="กรอกรหัส Admin" /></label><button class="button primary" type="submit">เข้าสู่ระบบ Admin</button></form>
-        <small class="admin-scope-note">Cloud Admin · การตั้งค่าจะซิงก์ไปยังผู้ใช้งานทุกอุปกรณ์</small>
+        <div class="admin-lock">▣</div><span class="eyebrow">Restricted area</span><h2>ไม่มีสิทธิ์ผู้ดูแลระบบ</h2>
+        <p>บัญชีนี้เป็น Auditor จึงไม่สามารถแก้ไขคำถาม การตั้งค่า Zone หรือลบข้อมูลส่วนกลางได้</p>
+        <button class="button secondary" type="button" data-admin-action="back">กลับ Dashboard</button>
       </section>`;
       return;
     }
@@ -1064,7 +1182,7 @@
     const zoneScoreRows = [...dashboardManualData.zoneScores].sort((a, b) => `${b.month}|${b.site}|${b.zone}`.localeCompare(`${a.month}|${a.site}|${a.zone}`, "th", { numeric: true })).map((row) => `<article class="zone-score-record ${row.isNA ? "is-na" : ""}" data-zone-score-id="${escapeHtml(row.id)}"><div><b>${escapeHtml(row.site)} · ${escapeHtml(row.zone)}</b><span>${escapeHtml(formatAuditMonth(row.month))}${row.updatedAt ? ` · บันทึกล่าสุด ${escapeHtml(formatDate(row.updatedAt.slice(0, 10)))}` : ""}</span></div><strong>${row.isNA ? "N/A" : `${displayPercent(Number(row.score))}%`}</strong><small>${row.isNA ? "ไม่รวมคำนวณคะแนน Site" : "นำไปคำนวณ Dashboard"}</small><div><button type="button" class="admin-edit-button" data-admin-action="edit-zone-score">แก้ไข</button><button type="button" class="admin-delete-button" data-admin-action="delete-zone-score">ลบ</button></div></article>`).join("");
     const trendPreview = manualZoneSummary.trendData.map((point) => `<span>${escapeHtml(formatAuditMonthShort(point.month))}<b>${displayPercent(point.average)}%</b><small>${point.count} Zone</small></span>`).join("");
     const sitePreview = manualZoneSummary.siteData.map((point) => `<span>${escapeHtml(point.site)}<b>${displayPercent(point.average)}%</b><small>${point.count} Zone</small></span>`).join("");
-    els.adminView.innerHTML = `<div class="admin-heading"><div><span class="eyebrow">Administration</span><h2>ระบบหลังบ้าน</h2><p>จัดการ Checklist และข้อมูลแบบตรวจในฐานข้อมูลส่วนกลาง</p></div><button type="button" class="button secondary" data-admin-action="logout">ออกจากระบบ Admin</button></div>
+    els.adminView.innerHTML = `<div class="admin-heading"><div><span class="eyebrow">Administration</span><h2>ระบบหลังบ้าน</h2><p>จัดการ Checklist และข้อมูลแบบตรวจในฐานข้อมูลส่วนกลาง</p></div><button type="button" class="button secondary" data-admin-action="logout">กลับ Dashboard</button></div>
       <section class="admin-metrics"><article><span>หมวดตรวจ</span><strong>${adminSections.length}</strong></article><article><span>คำถามชุดนี้</span><strong>${adminItems.length}</strong></article><article><span>แบบตรวจ</span><strong>${audits.length}</strong></article><article><span>ข้อบกพร่อง</span><strong>${findingsTotal}</strong></article><article><span>ฐานข้อมูล</span><strong>${cloudReady ? "Supabase" : "Offline"}</strong></article><article><span>แคชบนเครื่อง</span><strong>${storageText}</strong></article></section>
       <section class="admin-master-card admin-dashboard-data-card"><div class="card-heading admin-dashboard-heading"><div><span class="eyebrow">Dashboard data</span><h3>ข้อมูลกราฟ Dashboard</h3><p>บันทึกคะแนนราย Zone แล้วระบบจะคำนวณ Score Trend และ Site Comparison ให้อัตโนมัติ</p></div><label class="dashboard-source-select"><span>แหล่งข้อมูลกราฟ</span><select data-dashboard-source><option value="automatic" ${dashboardManualData.source === "automatic" ? "selected" : ""}>อัตโนมัติจากแบบตรวจ</option><option value="manual" ${dashboardManualData.source === "manual" ? "selected" : ""}>คะแนนราย Zone ที่ Admin บันทึก</option></select></label></div><div class="admin-dashboard-note ${dashboardManualData.source === "manual" ? "manual" : "automatic"}">${dashboardManualData.source === "manual" ? `Dashboard ใช้ ${manualZoneSummary.validRows.length} Zone ที่มีคะแนน · มี N/A ${manualZoneSummary.naCount} Zone ซึ่งไม่นำมาคำนวณค่าเฉลี่ย Site` : "Dashboard จะคำนวณกราฟจากแบบตรวจและตัวกรองโดยอัตโนมัติ ข้อมูลคะแนนราย Zone ที่บันทึกไว้จะยังถูกเก็บรักษา"}</div><section class="zone-score-editor"><header><div><h4>${dashboardZoneScoreDraft.id ? "แก้ไขคะแนนราย Zone" : "เพิ่มคะแนนราย Zone"}</h4><small>พื้นที่ที่ไม่มีการตรวจให้เลือก N/A ระบบจะไม่นำคะแนนนั้นมาคำนวณรวม</small></div></header><datalist id="adminDashboardSites">${dashboardSites.map((site) => `<option value="${escapeHtml(site)}"></option>`).join("")}</datalist><datalist id="adminDashboardZones">${dashboardZones.map((zone) => `<option value="${escapeHtml(zone)}"></option>`).join("")}</datalist><div class="zone-score-form"><label><span>ประจำเดือน</span><input type="month" data-zone-score-draft="month" value="${escapeHtml(dashboardZoneScoreDraft.month)}" /></label><label><span>Site</span><input list="adminDashboardSites" data-zone-score-draft="site" value="${escapeHtml(dashboardZoneScoreDraft.site)}" placeholder="เลือกหรือพิมพ์ Site" /></label><label><span>Zone</span><input list="adminDashboardZones" data-zone-score-draft="zone" value="${escapeHtml(dashboardZoneScoreDraft.zone)}" placeholder="เลือกหรือพิมพ์ Zone" /></label><label><span>คะแนน (%)</span><input type="number" min="0" max="100" step="0.1" data-zone-score-draft="score" value="${escapeHtml(dashboardZoneScoreDraft.score)}" placeholder="0–100" ${dashboardZoneScoreDraft.isNA ? "disabled" : ""} /></label><label class="zone-score-na"><input type="checkbox" data-zone-score-na ${dashboardZoneScoreDraft.isNA ? "checked" : ""} /><span>ไม่มีการตรวจ (N/A)</span></label><div class="zone-score-form-actions"><button type="button" class="button primary" data-admin-action="save-zone-score">${dashboardZoneScoreDraft.id ? "บันทึกการแก้ไข" : "บันทึกคะแนน"}</button>${dashboardZoneScoreDraft.id ? `<button type="button" class="button secondary" data-admin-action="cancel-zone-score">ยกเลิก</button>` : ""}</div></div></section><div class="zone-score-list">${zoneScoreRows || `<div class="dashboard-empty compact">ยังไม่มีคะแนนราย Zone ที่บันทึก</div>`}</div><div class="admin-dashboard-data-grid"><section class="admin-chart-editor score-trend-editor"><header><div><h4>Score Trend</h4><small>คำนวณจากคะแนน Zone รายเดือน · ไม่นับ N/A</small></div></header><div class="admin-calculation-preview">${trendPreview || `<div class="dashboard-empty compact">ยังไม่มีข้อมูลสำหรับคำนวณ</div>`}</div></section><section class="admin-chart-editor finding-mix-editor"><header><div><h4>Finding Mix</h4><small>จำนวนข้อบกพร่องแยกตามระดับ</small></div><button type="button" data-admin-action="save-finding-mix">บันทึก</button></header><div class="admin-finding-inputs">${["major", "minor", "observe"].map((rating) => `<label class="${rating}"><span>${FINDING_RULES[rating].label}</span><input type="number" min="0" step="1" data-finding-mix="${rating}" value="${escapeHtml(dashboardManualData.findingMix[rating])}" placeholder="0" /></label>`).join("")}</div></section><section class="admin-chart-editor site-comparison-editor"><header><div><h4>Site Comparison</h4><small>ค่าเฉลี่ยคะแนน Zone ของแต่ละ Site · ไม่นับ N/A</small></div></header><div class="admin-calculation-preview site-preview">${sitePreview || `<div class="dashboard-empty compact">ยังไม่มีข้อมูลสำหรับคำนวณ</div>`}</div></section></div></section>
       <section class="admin-checklist-picker"><label class="field"><span>เลือกชุดคำถามที่ต้องการจัดการ</span><select data-admin-checklist-type>${Object.entries(checklistSets).map(([type, checklist]) => `<option value="${escapeHtml(type)}" ${adminChecklistType === type ? "selected" : ""}>${escapeHtml(checklist.label)} · ${itemsForType(type).length} ข้อ</option>`).join("")}</select></label></section>
@@ -1239,7 +1357,7 @@
             <div class="finding-detail-list">${findingEntries.map((entry, entryIndex) => {
               const entryActive = Boolean(entry.note.trim() || entry.photos.length) || (isFinding && entryIndex === 0 && !activeEntries.length);
               const entryMissingPhoto = isFinding && entryActive && !entry.photos.length;
-              return `<article class="finding-detail-entry ${entryMissingPhoto ? "missing-photo" : ""}" data-finding-entry="${escapeHtml(entry.id)}"><header><b>รายการข้อบกพร่องที่ ${entryIndex + 1}</b>${findingEntries.length > 1 ? `<button type="button" data-remove-finding-entry aria-label="ลบรายการข้อบกพร่องที่ ${entryIndex + 1}">ลบรายการ</button>` : ""}</header><textarea data-finding-note placeholder="ระบุสิ่งที่พบ ตำแหน่ง และผู้รับผิดชอบ...">${escapeHtml(entry.note)}</textarea><div class="attachment-row"><label class="attach-button camera-button">📷 ถ่ายรูป<input type="file" accept="image/*" capture="environment" data-photo /></label><label class="attach-button file-button">🖼 เลือกรูปจากเครื่อง/ไฟล์<input type="file" accept="image/*" multiple data-photo-file /></label>${entry.photos.map((photo, photoIndex) => `<span class="photo-wrap"><img class="photo-thumb" src="${photo}" alt="รูปแนบข้อ ${item.id} รายการที่ ${entryIndex + 1}" /><button type="button" class="photo-remove" data-photo-remove="${photoIndex}" aria-label="ลบรูป">×</button></span>`).join("")}</div><p class="photo-requirement ${entryMissingPhoto ? "missing" : ""}">${entry.photos.length ? `แนบรูปหลักฐานแล้ว ${entry.photos.length} รูป · สามารถเพิ่มได้อีก` : "รายการข้อบกพร่องต้องแนบรูปอย่างน้อย 1 รูป · สามารถแนบได้หลายรูป"}</p></article>`;
+              return `<article class="finding-detail-entry ${entryMissingPhoto ? "missing-photo" : ""}" data-finding-entry="${escapeHtml(entry.id)}"><header><b>รายการข้อบกพร่องที่ ${entryIndex + 1}</b>${findingEntries.length > 1 ? `<button type="button" data-remove-finding-entry aria-label="ลบรายการข้อบกพร่องที่ ${entryIndex + 1}">ลบรายการ</button>` : ""}</header><textarea data-finding-note placeholder="ระบุสิ่งที่พบ ตำแหน่ง และผู้รับผิดชอบ...">${escapeHtml(entry.note)}</textarea><div class="attachment-row"><label class="attach-button camera-button">📷 ถ่ายรูป<input type="file" accept="image/*" capture="environment" data-photo /></label><label class="attach-button file-button">🖼 เลือกรูปจากเครื่อง/ไฟล์<input type="file" accept="image/*" multiple data-photo-file /></label>${entry.photos.map((photo, photoIndex) => `<span class="photo-wrap"><img class="photo-thumb" src="${escapeHtml(photoDisplayUrl(photo))}" alt="รูปแนบข้อ ${item.id} รายการที่ ${entryIndex + 1}" /><button type="button" class="photo-remove" data-photo-remove="${photoIndex}" aria-label="ลบรูป">×</button></span>`).join("")}</div><p class="photo-requirement ${entryMissingPhoto ? "missing-photo" : ""}">${entry.photos.length ? `แนบรูปหลักฐานแล้ว ${entry.photos.length} รูป · สามารถเพิ่มได้อีก` : "รายการข้อบกพร่องต้องแนบรูปอย่างน้อย 1 รูป · สามารถแนบได้หลายรูป"}</p></article>`;
             }).join("")}</div>
             ${!response.rating ? `<button type="button" class="no-finding-button" data-no-finding-item>✓ ไม่พบข้อบกพร่อง — ลง Comply</button>` : ""}
           </div>
@@ -1379,9 +1497,11 @@
         upsert: false,
       });
       if (error) throw error;
-      const { data } = cloudClient.storage.from("audit-photos").getPublicUrl(path);
-      if (!data?.publicUrl) throw new Error("Photo public URL is unavailable");
-      return data.publicUrl;
+      const ref = `${PHOTO_REF_PREFIX}${encodeURI(path)}`;
+      const { data, error: signError } = await cloudClient.storage.from("audit-photos").createSignedUrl(path, 3600);
+      if (signError || !data?.signedUrl) throw signError || new Error("Signed photo URL is unavailable");
+      photoUrlCache.set(ref, { url: data.signedUrl, expiresAt: Date.now() + 50 * 60 * 1000 });
+      return ref;
     } catch (error) {
       console.error("Unable to upload audit photo", error);
       updateCloudStatus("offline", "รูปเก็บออฟไลน์ · รอซิงก์");
@@ -1494,14 +1614,14 @@
           <header><h3>${findingProfile.label} <span>${entries.length} ข้อ</span></h3><p>ต้องปรับปรุงแก้ไขให้แล้วเสร็จภายใน ${findingProfile.deadline}</p></header>
           ${entries.map(({ item, response, section }, entryIndex) => `<article class="print-finding-card">
             <div class="print-finding-meta"><b>${entryIndex + 1}. Requirement ${escapeHtml(item.id)}</b><span>${escapeHtml(audit.meta.site || "ยังไม่ระบุ Site")} · ${escapeHtml(sectionShortTitle(section))} · ${escapeHtml(audit.meta.area || "ยังไม่ระบุพื้นที่")}</span></div>
-            ${activeFindingEntries(response).map((findingEntry, detailIndex) => `<section class="print-finding-detail"><div class="print-finding-description"><span>Description / Evidence · รายการที่ ${detailIndex + 1}</span><p>${escapeHtml(findingEntry.note || "ไม่ได้ระบุรายละเอียด")}</p></div>${findingEntry.photos.length ? `<h4 class="print-photo-label">รูปหลักฐานรายการที่ ${detailIndex + 1}</h4><div class="print-photo-grid">${findingEntry.photos.map((photo, photoIndex) => `<figure><img src="${escapeHtml(photo)}" alt="รูปหลักฐานข้อ ${escapeHtml(item.id)} รายการที่ ${detailIndex + 1} รูปที่ ${photoIndex + 1}" /><figcaption>รายการ ${detailIndex + 1} · รูป ${photoIndex + 1}</figcaption></figure>`).join("")}</div>` : `<p class="print-no-photo">ไม่มีรูปหลักฐานแนบ</p>`}</section>`).join("")}
+            ${activeFindingEntries(response).map((findingEntry, detailIndex) => `<section class="print-finding-detail"><div class="print-finding-description"><span>Description / Evidence · รายการที่ ${detailIndex + 1}</span><p>${escapeHtml(findingEntry.note || "ไม่ได้ระบุรายละเอียด")}</p></div>${findingEntry.photos.length ? `<h4 class="print-photo-label">รูปหลักฐานรายการที่ ${detailIndex + 1}</h4><div class="print-photo-grid">${findingEntry.photos.map((photo, photoIndex) => `<figure><img src="${escapeHtml(photoDisplayUrl(photo))}" alt="รูปหลักฐานข้อ ${escapeHtml(item.id)} รายการที่ ${detailIndex + 1} รูปที่ ${photoIndex + 1}" /><figcaption>รายการ ${detailIndex + 1} · รูป ${photoIndex + 1}</figcaption></figure>`).join("")}</div>` : `<p class="print-no-photo">ไม่มีรูปหลักฐานแนบ</p>`}</section>`).join("")}
             <div class="print-corrective">
               <div><span>ผู้รับผิดชอบ</span><b>${escapeHtml(response.responsibility || "—")}</b></div>
               <div><span>กำหนดเสร็จ</span><b>${escapeHtml(response.targetDate ? formatDate(response.targetDate) : "—")}</b></div>
               <div><span>สถานะ</span><b>${escapeHtml(ACTION_STATUS_LABELS[response.actionStatus] || ACTION_STATUS_LABELS.open)}</b></div>
               <div class="full"><span>Corrective / Preventive Action</span><p>${escapeHtml(response.correctiveAction || "ยังไม่ได้ระบุการแก้ไข")}</p></div>
             </div>
-            ${(response.closurePhotos || []).length ? `<h4 class="print-photo-label closure">รูปหลังแก้ไข</h4><div class="print-photo-grid">${response.closurePhotos.map((photo, photoIndex) => `<figure><img src="${escapeHtml(photo)}" alt="รูปหลังแก้ไขข้อ ${escapeHtml(item.id)} รูปที่ ${photoIndex + 1}" /><figcaption>รูปหลังแก้ไข ${photoIndex + 1}</figcaption></figure>`).join("")}</div>` : `<p class="print-no-photo">ไม่มีรูปหลังแก้ไขแนบ</p>`}
+            ${(response.closurePhotos || []).length ? `<h4 class="print-photo-label closure">รูปหลังแก้ไข</h4><div class="print-photo-grid">${response.closurePhotos.map((photo, photoIndex) => `<figure><img src="${escapeHtml(photoDisplayUrl(photo))}" alt="รูปหลังแก้ไขข้อ ${escapeHtml(item.id)} รูปที่ ${photoIndex + 1}" /><figcaption>รูปหลังแก้ไข ${photoIndex + 1}</figcaption></figure>`).join("")}</div>` : `<p class="print-no-photo">ไม่มีรูปหลังแก้ไขแนบ</p>`}
           </article>`).join("")}
         </section>`;
       }).join("")}
@@ -1533,7 +1653,7 @@
     const audits = await listAudits();
     els.historyList.innerHTML = audits.length ? audits.map((entry) => {
       const entrySummary = entryStats(entry);
-      return `<article class="history-item ${entry.id === audit.id ? "active" : ""}" data-history-id="${entry.id}"><div><h4>${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")} · ${escapeHtml(entry.meta?.department || "—")}</h4><p>${escapeHtml(auditTypeLabel(entry.meta?.auditType))} · ${escapeHtml(entry.meta?.site || "ยังไม่ระบุ Site")} · ${formatDate(entry.meta?.auditDate)} · ผู้กรอก: ${escapeHtml(entry.meta?.auditor?.trim() || "ยังไม่ระบุ")} · ${entrySummary.answered}/${entrySummary.total} ข้อ · ${entry.status === "complete" ? "เสร็จสิ้น" : "ฉบับร่าง"}</p></div><div class="history-actions"><button type="button" data-history-open>เปิด</button><button type="button" data-history-delete>ลบ</button></div></article>`;
+      return `<article class="history-item ${entry.id === audit.id ? "active" : ""}" data-history-id="${entry.id}"><div><h4>${escapeHtml(entry.meta?.area || "ยังไม่ระบุพื้นที่")} · ${escapeHtml(entry.meta?.department || "—")}</h4><p>${escapeHtml(auditTypeLabel(entry.meta?.auditType))} · ${escapeHtml(entry.meta?.site || "ยังไม่ระบุ Site")} · ${formatDate(entry.meta?.auditDate)} · ผู้กรอก: ${escapeHtml(entry.meta?.auditor?.trim() || "ยังไม่ระบุ")} · ${entrySummary.answered}/${entrySummary.total} ข้อ · ${entry.status === "complete" ? "เสร็จสิ้น" : "ฉบับร่าง"}</p></div><div class="history-actions"><button type="button" data-history-open>เปิด</button>${isAdmin ? `<button type="button" data-history-delete>ลบ</button>` : ""}</div></article>`;
     }).join("") : `<div class="history-empty">ยังไม่มีแบบตรวจที่บันทึกไว้</div>`;
     els.historyDialog.showModal();
   }
@@ -1602,6 +1722,13 @@
       if (button) navigate(button.dataset.step);
     });
     els.homeButton.addEventListener("click", () => navigate("dashboard"));
+    els.userButton.addEventListener("click", async () => {
+      if (!confirm(`ออกจากระบบ ${currentProfile?.email || "บัญชีนี้"} หรือไม่?`)) return;
+      await dbRequest("readwrite", (store) => store.clear());
+      localStorage.removeItem(AUTH_CACHE_KEY);
+      await cloudClient.auth.signOut();
+      location.reload();
+    });
     els.themeToggle.addEventListener("click", () => {
       applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
     });
@@ -1879,22 +2006,6 @@
         showToast("ไม่สามารถแนบรูปที่เลือกได้");
       }
     });
-    els.adminView.addEventListener("submit", async (event) => {
-      const form = event.target.closest("[data-admin-login]");
-      if (!form) return;
-      event.preventDefault();
-      const password = new FormData(form).get("adminPassword") || "";
-      if (!(await verifyAdminPassword(String(password)))) {
-        form.querySelector("input").select();
-        showToast("รหัสผู้ดูแลระบบไม่ถูกต้อง");
-        return;
-      }
-      isAdmin = true;
-      adminChecklistType = audit.meta.auditType || "production";
-      sessionStorage.setItem("ghp-admin-session", "active");
-      updateAll({ checklist: false });
-      showToast("เข้าสู่ระบบ Admin แล้ว");
-    });
     els.adminView.addEventListener("change", (event) => {
       if (!isAdmin) return;
       if (event.target.matches("[data-admin-checklist-type]")) {
@@ -1971,14 +2082,16 @@
     });
     els.adminView.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-admin-action]");
-      if (!button || !isAdmin) return;
+      if (!button) return;
       const action = button.dataset.adminAction;
+      if (action === "back") {
+        navigate("dashboard");
+        return;
+      }
+      if (!isAdmin) return;
       const editableSections = sectionsForType(adminChecklistType);
-      if (action === "logout") {
-        isAdmin = false;
-        sessionStorage.removeItem("ghp-admin-session");
-        updateAll({ checklist: false });
-        showToast("ออกจากระบบ Admin แล้ว");
+      if (action === "logout" || action === "back") {
+        navigate("dashboard");
         return;
       }
       if (action === "export") {
@@ -2264,7 +2377,9 @@
 
   async function init() {
     Object.assign(els, {
+      authGate: $("authGate"), authForm: $("authForm"), authEmail: $("authEmail"), authSubmit: $("authSubmit"), authMessage: $("authMessage"),
       homeButton: $("homeButton"), historyButton: $("historyButton"), themeToggle: $("themeToggle"), saveStatus: $("saveStatus"), cloudStatus: $("cloudStatus"),
+      userButton: $("userButton"),
       progressText: $("progressText"), progressBar: $("progressBar"), progressHint: $("progressHint"),
       sectionNav: $("sectionNav"), scoringButton: $("scoringButton"), dashboardView: $("dashboardView"), metaView: $("metaView"), checklistView: $("checklistView"), defectsView: $("defectsView"), adminView: $("adminView"),
       sectionEyebrow: $("sectionEyebrow"), sectionTitle: $("sectionTitle"), sectionSubtitle: $("sectionSubtitle"), sectionScore: $("sectionScore"),
@@ -2277,10 +2392,12 @@
     applyTheme(savedTheme === "dark" || savedTheme === "light" ? savedTheme : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
     try {
       db = await openDatabase();
-      await initCloudDatabase();
+      bindAuthEvents();
+      if (!(await initCloudDatabase())) return;
       await loadChecklistSettings();
       const audits = await listAudits();
       audit = audits[0] || createAudit();
+      await cacheAuditPhotoUrls(audit);
       activateAuditChecklist();
       bindEvents();
       navigate("dashboard");
