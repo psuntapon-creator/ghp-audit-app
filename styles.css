@@ -31,6 +31,8 @@ body:not(.auth-required) > .auth-gate { display: none; }
 .auth-card > p { margin: 0 0 24px; color: var(--muted); font-size: 13px; line-height: 1.75; }
 .auth-form { display: grid; gap: 14px; }
 .auth-form .button { width: 100%; padding-block: 12px; }
+.auth-mode-toggle { justify-self: center; border: 0; padding: 3px 6px; color: var(--primary); background: transparent; font: inherit; font-size: 10px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.auth-mode-toggle:hover { color: var(--primary-dark); }
 .auth-message { min-height: 22px; margin-top: 14px; color: var(--muted); font-size: 11px; }
 .auth-message.success { color: var(--comply); font-weight: 700; }
 .auth-message.error { color: var(--major); font-weight: 700; }

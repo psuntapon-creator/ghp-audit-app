@@ -96,6 +96,7 @@
   const VERIFIED_EMAIL_KEY = "ghp-verified-email-v1";
   const AUTH_NOTICE_KEY = "ghp-auth-notice-v1";
   const ALLOWED_EMAIL_DOMAIN = "kcgcorporation.com";
+  const ADMIN_EMAIL = "suntapon.p@kcgcorporation.com";
   const PHOTO_REF_PREFIX = "storage://audit-photos/";
   const PHOTO_PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
 
@@ -119,6 +120,7 @@
   let currentUser = null;
   let currentProfile = null;
   let accessCheckTimer = null;
+  let authMode = "magic";
   const photoUrlCache = new Map();
 
   function updateCloudStatus(mode, text) {
@@ -246,18 +248,47 @@
 
   function bindAuthEvents() {
     els.authEmail.value = localStorage.getItem(VERIFIED_EMAIL_KEY) || "";
+    const setAuthMode = (mode) => {
+      authMode = mode === "admin" ? "admin" : "magic";
+      const isAdminMode = authMode === "admin";
+      els.authPasswordField.hidden = !isAdminMode;
+      els.authPassword.disabled = !isAdminMode;
+      els.authPassword.required = isAdminMode;
+      els.authSubmit.textContent = isAdminMode ? "เข้าสู่ระบบผู้ดูแล" : "ส่งลิงก์เข้าสู่ระบบ";
+      els.authModeToggle.textContent = isAdminMode ? "กลับไปใช้ลิงก์ยืนยันอีเมล" : "เข้าสู่ระบบผู้ดูแลด้วยรหัส";
+      if (isAdminMode && !els.authEmail.value.trim()) els.authEmail.value = ADMIN_EMAIL;
+      showAuthGate(isAdminMode ? "สำหรับบัญชีผู้ดูแลระบบที่กำหนดไว้เท่านั้น" : `อนุญาตเฉพาะอีเมล @${ALLOWED_EMAIL_DOMAIN}`, "");
+    };
+    els.authModeToggle.addEventListener("click", () => {
+      setAuthMode(authMode === "admin" ? "magic" : "admin");
+      (authMode === "admin" ? els.authPassword : els.authEmail).focus();
+    });
     els.authForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const email = String(new FormData(els.authForm).get("email") || "").trim().toLowerCase();
+      const formData = new FormData(els.authForm);
+      const email = String(formData.get("email") || "").trim().toLowerCase();
       if (!isAllowedEmail(email)) {
         showAuthGate(`กรุณาใช้อีเมล @${ALLOWED_EMAIL_DOMAIN} เท่านั้น`, "error");
         els.authEmail.focus();
         return;
       }
+      if (authMode === "admin" && email !== ADMIN_EMAIL) {
+        showAuthGate("อีเมลนี้ไม่ได้รับสิทธิ์เป็นผู้ดูแลระบบ", "error");
+        els.authEmail.focus();
+        return;
+      }
       els.authSubmit.disabled = true;
-      els.authSubmit.textContent = "กำลังส่งลิงก์...";
-      showAuthGate("กำลังส่งลิงก์เข้าสู่ระบบ", "");
+      els.authSubmit.textContent = authMode === "admin" ? "กำลังตรวจสอบ..." : "กำลังส่งลิงก์...";
+      showAuthGate(authMode === "admin" ? "กำลังตรวจสอบบัญชีผู้ดูแล" : "กำลังส่งลิงก์เข้าสู่ระบบ", "");
       try {
+        if (authMode === "admin") {
+          const password = String(formData.get("password") || "");
+          const { error } = await cloudClient.auth.signInWithPassword({ email, password });
+          if (error) throw error;
+          localStorage.setItem(VERIFIED_EMAIL_KEY, email);
+          location.reload();
+          return;
+        }
         const redirectTo = `${location.origin}${location.pathname}`;
         const { error } = await cloudClient.auth.signInWithOtp({
           email,
@@ -270,7 +301,7 @@
         showAuthGate("ส่งลิงก์ไม่สำเร็จ กรุณาตรวจสอบอีเมลหรือลองใหม่", "error");
       } finally {
         els.authSubmit.disabled = false;
-        els.authSubmit.textContent = "ส่งลิงก์เข้าสู่ระบบ";
+        els.authSubmit.textContent = authMode === "admin" ? "เข้าสู่ระบบผู้ดูแล" : "ส่งลิงก์เข้าสู่ระบบ";
       }
     });
   }
@@ -2457,7 +2488,7 @@
 
   async function init() {
     Object.assign(els, {
-      authGate: $("authGate"), authForm: $("authForm"), authEmail: $("authEmail"), authSubmit: $("authSubmit"), authMessage: $("authMessage"),
+      authGate: $("authGate"), authForm: $("authForm"), authEmail: $("authEmail"), authPasswordField: $("authPasswordField"), authPassword: $("authPassword"), authModeToggle: $("authModeToggle"), authSubmit: $("authSubmit"), authMessage: $("authMessage"),
       homeButton: $("homeButton"), historyButton: $("historyButton"), themeToggle: $("themeToggle"), saveStatus: $("saveStatus"), cloudStatus: $("cloudStatus"),
       userButton: $("userButton"),
       progressText: $("progressText"), progressBar: $("progressBar"), progressHint: $("progressHint"),
