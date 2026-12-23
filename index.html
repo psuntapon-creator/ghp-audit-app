@@ -8,12 +8,13 @@
     <title>KCG GHP Audit Report</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <script>try{document.documentElement.dataset.theme=localStorage.getItem("ghp-color-theme")||((matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light")}catch(e){document.documentElement.dataset.theme="light"}</script>
-    <link rel="stylesheet" href="styles.css?v=secure-login-3" />
+    <link rel="stylesheet" href="styles.css?v=audit-plan-calendar-1" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
     <script src="supabase-config.js?v=secure-login-3" defer></script>
     <script src="data.js?v=secure-login-3" defer></script>
     <script src="checklist-types.js?v=secure-login-3" defer></script>
-    <script src="app.js?v=secure-login-3" defer></script>
+    <script src="audit-plan-2027.js?v=audit-plan-2" defer></script>
+    <script src="app.js?v=audit-plan-calendar-1" defer></script>
   </head>
   <body class="auth-required">
     <section class="auth-gate" id="authGate" aria-labelledby="authTitle">
@@ -40,6 +41,7 @@
       <div class="top-actions">
         <span class="cloud-status connecting" id="cloudStatus"><span class="cloud-dot"></span>กำลังเชื่อมต่อ Cloud</span>
         <span class="save-status" id="saveStatus"><span class="save-dot"></span>บันทึกแล้ว</span>
+        <button class="top-plan-button" id="auditPlanButton" type="button" title="เปิดแผนการตรวจประเมิน"><span aria-hidden="true">▦</span><b>แผนการตรวจประเมิน</b></button>
         <button class="icon-button theme-toggle" id="themeToggle" type="button" title="สลับโหมดสี" aria-label="สลับโหมดสี">☾</button>
         <button class="icon-button" id="historyButton" type="button" title="รายการแบบตรวจ" aria-label="รายการแบบตรวจ">⌂</button>
         <button class="avatar" id="userButton" type="button" title="บัญชีผู้ใช้งาน" aria-label="บัญชีผู้ใช้งาน">--</button>
@@ -80,6 +82,7 @@
 
       <main class="main-content">
         <section id="dashboardView" class="view-panel dashboard-view"></section>
+        <section id="planView" class="view-panel plan-view" hidden></section>
         <section id="metaView" class="view-panel"></section>
         <section id="checklistView" class="view-panel" hidden>
           <div class="section-heading">

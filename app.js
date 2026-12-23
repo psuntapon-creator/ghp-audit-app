@@ -64,6 +64,13 @@
     findingMix: { major: "", minor: "", observe: "" },
     siteComparison: [],
   };
+  const DEFAULT_AUDIT_PLANS = JSON.parse(JSON.stringify(window.GHP_AUDIT_PLAN_2027 || []));
+  const AUDIT_PLAN_STATUS_LABELS = {
+    planned: "รอตรวจ",
+    in_progress: "กำลังดำเนินการ",
+    completed: "ตรวจแล้ว",
+    cancelled: "ยกเลิก",
+  };
   const DEFAULT_AUDIT_TITLE = "แบบการตรวจประเมิน GHP เขตพื้นที่การผลิตและคลังสินค้า";
   const LEGACY_AUDIT_TITLES = new Set(["การตรวจประเมิน GHP เขตพื้นที่การผลิต"]);
   const MASTER_LABELS = { sites: "Site / สถานที่ตั้ง", departments: "แผนก (Site อื่น)", areas: "พื้นที่ตรวจ (Site อื่น)" };
@@ -75,6 +82,7 @@
   let siteZoneLocations = JSON.parse(JSON.stringify(DEFAULT_SITE_ZONE_LOCATIONS));
   let siteZoneChecklistTypes = JSON.parse(JSON.stringify(DEFAULT_SITE_ZONE_CHECKLIST_TYPES));
   let dashboardManualData = JSON.parse(JSON.stringify(DEFAULT_DASHBOARD_MANUAL_DATA));
+  let auditPlans = [];
   let allItems = [];
   const PASS_THRESHOLD = 87;
   const PROFILES = {
@@ -107,6 +115,9 @@
   let searchTerm = "";
   let findingsOnly = false;
   let dashboardFilters = { month: "all", site: "all", zone: "all", area: "all", type: "all" };
+  let planFilters = { month: "", site: "all", status: "all" };
+  let selectedPlanId = "";
+  let auditPlanDraft = { id: "", month: "", plannedDate: "", site: "", zone: "", area: "", auditType: "production", auditor: "", status: "planned", note: "" };
   let dashboardZoneScoreDraft = { id: "", month: "", site: "", zone: "", score: "", isNA: false };
   let defectEntryMode = false;
   let saveTimer;
@@ -328,6 +339,7 @@
       siteZoneLocations,
       siteZoneChecklistTypes,
       dashboardManualData,
+      auditPlans,
       siteZoneDataVersion: SITE_ZONE_DATA_VERSION,
       updatedAt: new Date().toISOString(),
     };
@@ -582,6 +594,38 @@
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
+  function emptyAuditPlanDraft() {
+    return {
+      id: "",
+      month: today().slice(0, 7),
+      plannedDate: today(),
+      site: "",
+      zone: "",
+      area: "",
+      auditType: "production",
+      auditor: "",
+      status: "planned",
+      note: "",
+    };
+  }
+  function normalizeAuditPlan(value = {}) {
+    const plannedDate = /^\d{4}-\d{2}-\d{2}$/.test(value.plannedDate || "") ? value.plannedDate : "";
+    const month = /^\d{4}-\d{2}$/.test(value.month || "") ? value.month : (plannedDate ? plannedDate.slice(0, 7) : today().slice(0, 7));
+    return {
+      id: value.id || uid(),
+      month,
+      plannedDate,
+      site: String(value.site || ""),
+      zone: String(value.zone || ""),
+      area: String(value.area || ""),
+      auditType: checklistSets[value.auditType] ? value.auditType : "production",
+      auditor: String(value.auditor || ""),
+      status: Object.prototype.hasOwnProperty.call(AUDIT_PLAN_STATUS_LABELS, value.status) ? value.status : "planned",
+      note: String(value.note || ""),
+      source: String(value.source || ""),
+      updatedAt: value.updatedAt || new Date().toISOString(),
+    };
+  }
   function formatDate(value) {
     if (!value) return "ยังไม่ระบุวันที่";
     return new Intl.DateTimeFormat("th-TH", { dateStyle: "medium" }).format(new Date(`${value}T00:00:00`));
@@ -599,6 +643,14 @@
   function formatAuditMonthShort(value) {
     if (value === "unspecified") return "ไม่ระบุ";
     return new Intl.DateTimeFormat("th-TH", { month: "short", year: "2-digit" }).format(new Date(`${value}-01T00:00:00`));
+  }
+  function defaultPlanMonth(monthValues) {
+    if (planFilters.month && monthValues.includes(planFilters.month)) return planFilters.month;
+    const currentMonth = today().slice(0, 7);
+    planFilters.month = monthValues.includes(currentMonth)
+      ? currentMonth
+      : monthValues.find((month) => month >= currentMonth) || monthValues[monthValues.length - 1] || currentMonth;
+    return planFilters.month;
   }
   function dashboardFilterOptions(values, selected, allLabel) {
     return `<option value="all">${escapeHtml(allLabel)}</option>${values.map((value) => `<option value="${escapeHtml(value)}" ${selected === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}`;
@@ -754,6 +806,9 @@
       });
     }
     dashboardManualData = normalizeDashboardManualData(saved?.dashboardManualData || DEFAULT_DASHBOARD_MANUAL_DATA);
+    const hasSavedAuditPlans = Array.isArray(saved?.auditPlans);
+    auditPlans = (hasSavedAuditPlans ? saved.auditPlans : DEFAULT_AUDIT_PLANS).map(normalizeAuditPlan);
+    auditPlanDraft = emptyAuditPlanDraft();
     Object.entries(siteZoneLocations).forEach(([site, zones]) => {
       if (!siteZoneChecklistTypes[site]) siteZoneChecklistTypes[site] = {};
       Object.keys(zones).forEach((zone) => {
@@ -765,6 +820,10 @@
       const initialSettings = settingsPayload();
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(initialSettings));
       await saveCloudSettings(initialSettings);
+    } else if (cloudReady && isAdmin && !hasSavedAuditPlans && DEFAULT_AUDIT_PLANS.length) {
+      const seededSettings = settingsPayload();
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(seededSettings));
+      await saveCloudSettings(seededSettings);
     }
   }
   async function saveChecklistSettings() {
@@ -1009,6 +1068,7 @@
     const openFindings = findings.filter(({ response }) => response.actionStatus !== "closed").length;
     const items = [
       `<button class="nav-item nav-main ${currentStep === "dashboard" ? "active" : ""}" data-step="dashboard" data-short="ภาพรวม"><span class="nav-number">⌂</span><span class="nav-label">Dashboard ภาพรวม</span><span class="nav-progress">ดูผล</span></button>`,
+      `<button class="nav-item nav-main ${currentStep === "plan" ? "active" : ""}" data-step="plan" data-short="แผนตรวจ"><span class="nav-number">▦</span><span class="nav-label">แผนการตรวจประเมิน</span><span class="nav-progress">${auditPlans.filter((plan) => plan.status === "planned").length} แผน</span></button>`,
       `<button class="nav-item nav-main ${metaActive ? "active" : ""} ${metaComplete ? "complete" : ""}" data-step="meta" data-short="กรอกแบบตรวจ"><span class="nav-number">✎</span><span class="nav-label">กรอกแบบตรวจ</span><span class="nav-progress">${metaComplete ? "พร้อม" : "เริ่มกรอก"}</span></button>`,
       `<button class="nav-item nav-main defect-entry-nav ${defectEntryMode && checklistActive ? "active" : ""}" data-nav-action="enter-defect" data-short="กรอกข้อบกพร่อง"><span class="nav-number">＋</span><span class="nav-label">กรอกข้อบกพร่อง</span><span class="nav-progress">บันทึกสิ่งที่พบ</span></button>`,
       `<button class="nav-item nav-main ${currentStep === "defects" ? "active" : ""} ${findings.length && !openFindings ? "complete" : ""}" data-step="defects" data-short="ตอบข้อบกพร่อง"><span class="nav-number">!</span><span class="nav-label">ตอบกลับข้อบกพร่อง</span><span class="nav-progress">${openFindings ? `${openFindings} เปิด` : findings.length ? "ปิดครบ" : "ยังไม่มี"}</span></button>`,
@@ -1162,6 +1222,7 @@
       <section class="dashboard-hero">
         <div><span class="eyebrow">KCG Corporation · Quality System</span><h2>Dashboard ภาพรวมการตรวจ GHP</h2></div>
         <div class="dashboard-hero-actions">
+          <button type="button" class="dashboard-action plan-action" data-dashboard-action="plan"><span class="dashboard-action-icon" aria-hidden="true">▦</span><span class="dashboard-action-copy"><strong>แผนการตรวจประเมิน</strong><small>${auditPlans.filter((plan) => plan.status === "planned").length} แผนรอดำเนินการ</small></span><span class="dashboard-action-arrow" aria-hidden="true">→</span></button>
           <button type="button" class="dashboard-action audit-action" data-dashboard-action="audit"><span class="dashboard-action-icon" aria-hidden="true">✎</span><span class="dashboard-action-copy"><strong>กรอกแบบตรวจ</strong><small>${auditTypeLabel(audit.meta.auditType)} · ${currentStats.answered ? `ทำต่อจาก ${currentStats.answered}/${currentStats.total} ข้อ` : "เริ่มการตรวจประเมิน"}</small></span><span class="dashboard-action-arrow" aria-hidden="true">→</span></button>
           <button type="button" class="dashboard-action finding-entry-action" data-dashboard-action="enter-defect"><span class="dashboard-action-icon" aria-hidden="true">＋</span><span class="dashboard-action-copy"><strong>กรอกข้อบกพร่อง</strong><small>เริ่มบันทึกได้ทันที แม้ยังไม่ได้กรอกข้อมูลการตรวจ</small></span><span class="dashboard-action-arrow" aria-hidden="true">→</span></button>
           <button type="button" class="dashboard-action defect-action ${currentOpenFindings.length ? "has-findings" : ""}" data-dashboard-action="defects"><span class="dashboard-action-icon" aria-hidden="true">!</span><span class="dashboard-action-copy"><strong>ตอบกลับข้อบกพร่อง</strong><small>${currentOpenFindings.length ? `${currentOpenFindings.length} รายการรอดำเนินการ` : "ยังไม่มีรายการเปิด"}</small></span>${currentOpenFindings.length ? `<span class="dashboard-action-count" aria-label="${currentOpenFindings.length} รายการ">${currentOpenFindings.length}</span>` : `<span class="dashboard-action-arrow" aria-hidden="true">→</span>`}</button>
@@ -1194,6 +1255,85 @@
         <article class="dashboard-card severity-card"><div class="card-heading"><div><span class="eyebrow">Current audit</span><h3>ข้อบกพร่องของแบบตรวจที่เปิดอยู่</h3></div><button type="button" class="text-button" data-dashboard-action="defects">ดูและตอบกลับ</button></div><div class="severity-list">${["major", "minor", "observe"].map((rating) => `<button type="button" data-dashboard-action="defects" class="severity-item ${rating}"><span><i class="dot ${rating}"></i>${FINDING_RULES[rating].label}</span><strong>${currentStats.counts[rating]}</strong><small>${FINDING_RULES[rating].deadline}</small></button>`).join("")}</div>${currentFindings.length ? `<div class="closure-progress"><div><span>การปิดข้อบกพร่อง</span><b>${currentFindings.length - currentOpenFindings.length}/${currentFindings.length}</b></div><div class="metric-progress"><i style="width:${Math.round(((currentFindings.length - currentOpenFindings.length) / currentFindings.length) * 100)}%"></i></div></div>` : `<div class="dashboard-empty compact">ยังไม่พบ Major, Minor หรือ Observe</div>`}</article>
         <article class="dashboard-card recent-card"><div class="card-heading"><div><span class="eyebrow">Filtered records</span><h3>แบบตรวจล่าสุด</h3></div><button type="button" class="text-button" data-dashboard-action="history">ดูทั้งหมด</button></div><div class="dashboard-recent">${recent.length ? sortedRecentGroups.map(([month, monthAudits]) => `<section class="recent-month-group"><header><h4>${escapeHtml(formatAuditMonth(month))}</h4><span>${monthAudits.length} แบบตรวจ</span></header><div>${monthAudits.map(recentAuditHtml).join("")}</div></section>`).join("") : `<div class="dashboard-empty compact">${audits.length ? "ไม่พบแบบตรวจตามตัวกรอง" : "ยังไม่มีแบบตรวจ"}</div>`}</div></article>
       </section>`;
+  }
+
+
+  function renderAuditPlans() {
+    const monthValues = [...new Set(auditPlans.map((plan) => plan.month).filter(Boolean))].sort();
+    const activeMonth = defaultPlanMonth(monthValues);
+    const siteValues = [...new Set(auditPlans.map((plan) => plan.site).filter(Boolean))].sort((a, b) => a.localeCompare(b, "th"));
+    if (planFilters.site !== "all" && !siteValues.includes(planFilters.site)) planFilters.site = "all";
+    if (planFilters.status !== "all" && !AUDIT_PLAN_STATUS_LABELS[planFilters.status]) planFilters.status = "all";
+    const monthPlans = auditPlans
+      .filter((plan) => (
+        plan.month === activeMonth
+        && (planFilters.site === "all" || plan.site === planFilters.site)
+        && (planFilters.status === "all" || plan.status === planFilters.status)
+      ))
+      .sort((a, b) => `${a.plannedDate}|${a.site}|${a.zone}`.localeCompare(`${b.plannedDate}|${b.site}|${b.zone}`, "th", { numeric: true }));
+    const plansByDate = monthPlans.reduce((map, plan) => {
+      if (!map.has(plan.plannedDate)) map.set(plan.plannedDate, []);
+      map.get(plan.plannedDate).push(plan);
+      return map;
+    }, new Map());
+    let selectedPlan = monthPlans.find((plan) => plan.id === selectedPlanId) || monthPlans[0] || null;
+    selectedPlanId = selectedPlan?.id || "";
+    const [calendarYear, calendarMonthNumber] = activeMonth.split("-").map(Number);
+    const firstWeekday = (new Date(calendarYear, calendarMonthNumber - 1, 1).getDay() + 6) % 7;
+    const daysInMonth = new Date(calendarYear, calendarMonthNumber, 0).getDate();
+    const totalCalendarCells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+    const calendarCells = Array.from({ length: totalCalendarCells }, (_, index) => {
+      if (index < firstWeekday || index >= firstWeekday + daysInMonth) return `<div class="plan-calendar-day is-empty" aria-hidden="true"></div>`;
+      const day = index - firstWeekday + 1;
+      const dateValue = `${activeMonth}-${String(day).padStart(2, "0")}`;
+      const dayPlans = plansByDate.get(dateValue) || [];
+      return `<article class="plan-calendar-day ${dateValue === today() ? "is-today" : ""} ${dayPlans.length ? "has-plans" : ""}">
+        <header><b>${day}</b>${dayPlans.length ? `<span>${dayPlans.length} แผน</span>` : ""}</header>
+        <div class="plan-calendar-events">${dayPlans.map((plan) => `<button type="button" class="calendar-plan-pill ${escapeHtml(plan.status)} ${selectedPlanId === plan.id ? "active" : ""}" data-plan-action="select" data-plan-id="${escapeHtml(plan.id)}" title="${escapeHtml(plan.area)}"><strong>${escapeHtml(plan.zone)}</strong><span>${escapeHtml(plan.area)}</span><small>${escapeHtml(plan.site.replace(/^โรงงาน/, ""))}</small></button>`).join("")}</div>
+      </article>`;
+    }).join("");
+    const activeMonthIndex = monthValues.indexOf(activeMonth);
+    const plannedCount = auditPlans.filter((plan) => plan.status === "planned").length;
+    const inProgressCount = auditPlans.filter((plan) => plan.status === "in_progress").length;
+    const completedCount = auditPlans.filter((plan) => plan.status === "completed").length;
+    const overdueCount = auditPlans.filter((plan) => plan.status === "planned" && plan.plannedDate && plan.plannedDate < today()).length;
+    const draftEntry = { meta: { site: auditPlanDraft.site, department: auditPlanDraft.zone } };
+    const zoneOptions = departmentOptionsFor(draftEntry);
+    const areaOptions = areaOptionsFor(draftEntry);
+    const editorHtml = isAdmin ? `<section class="plan-editor-card">
+      <div class="card-heading"><div><span class="eyebrow">Admin planning</span><h3>${auditPlanDraft.id ? "แก้ไขแผนการตรวจ" : "เพิ่มแผนการตรวจ"}</h3><p>กำหนดวัน Site, Zone, พื้นที่ ผู้ตรวจ และชุดคำถามที่จะใช้</p></div></div>
+      <div class="plan-editor-grid">
+        <label class="field"><span>ประจำเดือน</span><input type="month" data-plan-draft="month" value="${escapeHtml(auditPlanDraft.month)}" /></label>
+        <label class="field"><span>วันที่วางแผนตรวจ</span><input type="date" data-plan-draft="plannedDate" value="${escapeHtml(auditPlanDraft.plannedDate)}" /></label>
+        <label class="field"><span>Site / สถานที่ตั้ง</span><select data-plan-draft="site">${selectOptions([...new Set([...masterData.sites, ...Object.keys(siteZoneLocations)])], auditPlanDraft.site, "เลือก Site")}</select></label>
+        <label class="field"><span>แผนก / Zone</span><select data-plan-draft="zone">${selectOptions(zoneOptions, auditPlanDraft.zone, "เลือกแผนก / Zone")}</select></label>
+        <label class="field"><span>Zone Location / พื้นที่ตรวจ</span><select data-plan-draft="area">${selectOptions(areaOptions, auditPlanDraft.area, "เลือกพื้นที่ตรวจ")}</select></label>
+        <label class="field"><span>ประเภทแบบตรวจ</span><select data-plan-draft="auditType">${Object.entries(checklistSets).map(([type, checklist]) => `<option value="${escapeHtml(type)}" ${auditPlanDraft.auditType === type ? "selected" : ""}>${escapeHtml(checklist.label)}</option>`).join("")}</select></label>
+        <label class="field"><span>ผู้ตรวจ / ทีมผู้ตรวจ</span><input data-plan-draft="auditor" value="${escapeHtml(auditPlanDraft.auditor)}" placeholder="ชื่อผู้ตรวจหรือชื่อทีม" /></label>
+        <label class="field"><span>สถานะแผน</span><select data-plan-draft="status">${Object.entries(AUDIT_PLAN_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${auditPlanDraft.status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        <label class="field full"><span>หมายเหตุ</span><textarea data-plan-draft="note" placeholder="ขอบเขต จุดนัดหมาย หรือข้อมูลเพิ่มเติม">${escapeHtml(auditPlanDraft.note)}</textarea></label>
+      </div>
+      <div class="plan-editor-actions"><button type="button" class="button primary" data-plan-action="save">${auditPlanDraft.id ? "บันทึกการแก้ไข" : "+ เพิ่มแผนการตรวจ"}</button>${auditPlanDraft.id ? `<button type="button" class="button secondary" data-plan-action="cancel-edit">ยกเลิก</button>` : ""}</div>
+    </section>` : "";
+    const detailHtml = selectedPlan ? `<aside class="plan-calendar-detail" data-plan-id="${escapeHtml(selectedPlan.id)}">
+      <div class="calendar-detail-date"><span>${escapeHtml(formatDate(selectedPlan.plannedDate))}</span><strong>${escapeHtml(selectedPlan.area)}</strong><i class="plan-status ${escapeHtml(selectedPlan.status)}">${escapeHtml(AUDIT_PLAN_STATUS_LABELS[selectedPlan.status])}</i></div>
+      <dl>
+        <div><dt>Site</dt><dd>${escapeHtml(selectedPlan.site)}</dd></div>
+        <div><dt>แผนก / Zone</dt><dd>${escapeHtml(selectedPlan.zone)}</dd></div>
+        <div><dt>ประเภทแบบตรวจ</dt><dd>${escapeHtml(auditTypeLabel(selectedPlan.auditType))}</dd></div>
+        <div><dt>ผู้ตรวจ / ทีมผู้ตรวจ</dt><dd>${escapeHtml(selectedPlan.auditor || "ยังไม่ระบุ")}</dd></div>
+        <div><dt>รายละเอียด</dt><dd>${escapeHtml(selectedPlan.note || "ไม่มีหมายเหตุ")}</dd></div>
+      </dl>
+      <div class="calendar-detail-actions">${["planned", "in_progress"].includes(selectedPlan.status) ? `<button type="button" class="button primary" data-plan-action="start">เริ่มตรวจตามแผน</button>` : ""}${isAdmin ? `<button type="button" class="admin-edit-button" data-plan-action="edit">แก้ไข</button><button type="button" class="admin-delete-button" data-plan-action="delete">ลบ</button>` : ""}</div>
+    </aside>` : `<aside class="plan-calendar-detail is-empty"><div class="empty-icon">▦</div><h3>ไม่มีแผนตามตัวกรอง</h3><p>เลือกเดือน Site หรือสถานะอื่นเพื่อดูรายละเอียด</p></aside>`;
+    els.planView.innerHTML = `<div class="plan-heading"><div><span class="eyebrow">Audit calendar</span><h2>แผนการตรวจประเมิน</h2><p>ดูแผนรายเดือนและคลิกรายการในปฏิทินเพื่อดูรายละเอียดหรือเริ่มตรวจ</p></div>${isAdmin ? `<button type="button" class="button primary" data-plan-action="new">+ เพิ่มแผน</button>` : ""}</div>
+      <section class="plan-metrics"><article><span>แผนทั้งหมด</span><strong>${auditPlans.length}</strong></article><article><span>รอตรวจ</span><strong>${plannedCount}</strong></article><article><span>กำลังดำเนินการ</span><strong>${inProgressCount}</strong></article><article><span>ตรวจแล้ว</span><strong>${completedCount}</strong></article><article class="${overdueCount ? "has-overdue" : ""}"><span>เกินกำหนด</span><strong>${overdueCount}</strong></article></section>
+      <section class="plan-filter-card calendar-filters"><label><span>Site</span><select data-plan-filter="site">${dashboardFilterOptions(siteValues, planFilters.site, "ทุก Site")}</select></label><label><span>สถานะ</span><select data-plan-filter="status"><option value="all">ทุกสถานะ</option>${Object.entries(AUDIT_PLAN_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${planFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><button type="button" data-plan-action="reset-filters" ${planFilters.site !== "all" || planFilters.status !== "all" ? "" : "disabled"}>ล้างตัวกรอง</button></section>
+      <section class="plan-calendar-shell">
+        <header class="plan-calendar-toolbar"><button type="button" data-plan-action="calendar-prev" aria-label="เดือนก่อนหน้า" ${activeMonthIndex <= 0 ? "disabled" : ""}>‹</button><div><span>ปฏิทินแผนตรวจ</span><select data-plan-calendar-month aria-label="เลือกเดือน">${monthValues.map((month) => `<option value="${month}" ${month === activeMonth ? "selected" : ""}>${escapeHtml(formatAuditMonth(month))}</option>`).join("")}</select></div><button type="button" data-plan-action="calendar-next" aria-label="เดือนถัดไป" ${activeMonthIndex < 0 || activeMonthIndex >= monthValues.length - 1 ? "disabled" : ""}>›</button></header>
+        <div class="plan-calendar-layout"><div class="plan-calendar-wrap"><div class="plan-calendar-weekdays">${["จันทร์", "อังคาร", "พุธ", "พฤหัส", "ศุกร์", "เสาร์", "อาทิตย์"].map((day) => `<span>${day}</span>`).join("")}</div><div class="plan-calendar-grid">${calendarCells}</div></div>${detailHtml}</div>
+      </section>
+      ${editorHtml}`;
   }
 
   function renderDefects() {
@@ -1520,6 +1660,7 @@
       els.resultBadge.textContent = "ไม่ผ่านเกณฑ์";
     }
     if (currentStep === "dashboard") els.mobileNextButton.textContent = "กรอกแบบตรวจ";
+    else if (currentStep === "plan") els.mobileNextButton.textContent = "กลับ Dashboard";
     else if (currentStep === "defects") els.mobileNextButton.textContent = "กลับ Dashboard";
     else if (currentStep === "admin") els.mobileNextButton.textContent = "กลับ Dashboard";
     else if (currentStep === "checklist") els.mobileNextButton.textContent = "กลับ Dashboard";
@@ -1529,6 +1670,7 @@
   function updateAll({ checklist = true } = {}) {
     renderNav();
     if (currentStep === "dashboard") renderDashboard();
+    else if (currentStep === "plan") renderAuditPlans();
     else if (currentStep === "meta") renderMeta();
     else if (currentStep === "defects") renderDefects();
     else if (currentStep === "admin") renderAdmin();
@@ -1543,10 +1685,11 @@
     els.itemSearch.value = "";
     els.findingFilter.checked = false;
     els.dashboardView.hidden = step !== "dashboard";
+    els.planView.hidden = step !== "plan";
     els.metaView.hidden = step !== "meta";
     els.defectsView.hidden = step !== "defects";
     els.adminView.hidden = step !== "admin";
-    els.checklistView.hidden = ["dashboard", "meta", "defects", "admin"].includes(step);
+    els.checklistView.hidden = ["dashboard", "plan", "meta", "defects", "admin"].includes(step);
     updateAll();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -1834,6 +1977,7 @@
         renderDashboard();
         return;
       }
+      if (action === "plan") navigate("plan");
       if (action === "audit") navigate("meta");
       if (action === "enter-defect") enterDefectEntry();
       if (action === "defects") navigate("defects");
@@ -1880,6 +2024,142 @@
       }
       if (key === "zone") dashboardFilters.area = "all";
       renderDashboard();
+    });
+    els.planView.addEventListener("input", (event) => {
+      const field = event.target.closest("[data-plan-draft]");
+      if (!field || !isAdmin) return;
+      const key = field.dataset.planDraft;
+      if (!Object.prototype.hasOwnProperty.call(auditPlanDraft, key)) return;
+      auditPlanDraft[key] = field.value;
+      if (key === "plannedDate" && /^\d{4}-\d{2}-\d{2}$/.test(field.value)) auditPlanDraft.month = field.value.slice(0, 7);
+    });
+    els.planView.addEventListener("change", (event) => {
+      const calendarMonth = event.target.closest("[data-plan-calendar-month]");
+      if (calendarMonth) {
+        planFilters.month = calendarMonth.value;
+        selectedPlanId = "";
+        renderAuditPlans();
+        return;
+      }
+      const filter = event.target.closest("[data-plan-filter]");
+      if (filter) {
+        const key = filter.dataset.planFilter;
+        if (Object.prototype.hasOwnProperty.call(planFilters, key)) planFilters[key] = filter.value;
+        selectedPlanId = "";
+        renderAuditPlans();
+        return;
+      }
+      const field = event.target.closest("[data-plan-draft]");
+      if (!field || !isAdmin) return;
+      const key = field.dataset.planDraft;
+      if (!Object.prototype.hasOwnProperty.call(auditPlanDraft, key)) return;
+      auditPlanDraft[key] = field.value;
+      if (key === "plannedDate" && /^\d{4}-\d{2}-\d{2}$/.test(field.value)) auditPlanDraft.month = field.value.slice(0, 7);
+      if (key === "site") {
+        auditPlanDraft.zone = "";
+        auditPlanDraft.area = "";
+        renderAuditPlans();
+      } else if (key === "zone") {
+        auditPlanDraft.area = "";
+        const mappedType = siteZoneChecklistTypes[auditPlanDraft.site]?.[auditPlanDraft.zone];
+        if (checklistSets[mappedType]) auditPlanDraft.auditType = mappedType;
+        renderAuditPlans();
+      }
+    });
+    els.planView.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-plan-action]");
+      if (!button) return;
+      const action = button.dataset.planAction;
+      if (action === "reset-filters") {
+        planFilters = { month: planFilters.month, site: "all", status: "all" };
+        selectedPlanId = "";
+        renderAuditPlans();
+        return;
+      }
+      if (action === "calendar-prev" || action === "calendar-next") {
+        const months = [...new Set(auditPlans.map((plan) => plan.month).filter(Boolean))].sort();
+        const currentIndex = months.indexOf(planFilters.month);
+        const nextIndex = currentIndex + (action === "calendar-prev" ? -1 : 1);
+        if (months[nextIndex]) planFilters.month = months[nextIndex];
+        selectedPlanId = "";
+        renderAuditPlans();
+        return;
+      }
+      if (action === "new" && isAdmin) {
+        auditPlanDraft = emptyAuditPlanDraft();
+        renderAuditPlans();
+        els.planView.querySelector(".plan-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (action === "cancel-edit" && isAdmin) {
+        auditPlanDraft = emptyAuditPlanDraft();
+        renderAuditPlans();
+        return;
+      }
+      if (action === "save" && isAdmin) {
+        const draft = normalizeAuditPlan(auditPlanDraft);
+        if (!draft.plannedDate || !draft.site || !draft.zone || !draft.area) {
+          showToast("กรุณาระบุวันที่ Site, Zone และพื้นที่ตรวจให้ครบ");
+          return;
+        }
+        draft.month = draft.plannedDate.slice(0, 7);
+        draft.updatedAt = new Date().toISOString();
+        const existingIndex = auditPlans.findIndex((plan) => plan.id === draft.id);
+        if (existingIndex >= 0) auditPlans[existingIndex] = draft;
+        else auditPlans.push(draft);
+        planFilters.month = draft.month;
+        selectedPlanId = draft.id;
+        auditPlanDraft = emptyAuditPlanDraft();
+        await saveChecklistSettings();
+        renderAuditPlans();
+        renderNav();
+        showToast(existingIndex >= 0 ? "บันทึกการแก้ไขแผนแล้ว" : "เพิ่มแผนการตรวจแล้ว");
+        return;
+      }
+      const card = button.closest("[data-plan-id]");
+      const plan = auditPlans.find((entry) => entry.id === card?.dataset.planId);
+      if (!plan) return;
+      if (action === "select") {
+        selectedPlanId = plan.id;
+        renderAuditPlans();
+        return;
+      }
+      if (action === "edit" && isAdmin) {
+        auditPlanDraft = { ...plan };
+        renderAuditPlans();
+        els.planView.querySelector(".plan-editor-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (action === "delete" && isAdmin) {
+        if (!confirm(`ลบแผน ${plan.area || plan.zone} วันที่ ${formatDate(plan.plannedDate)} หรือไม่?`)) return;
+        auditPlans = auditPlans.filter((entry) => entry.id !== plan.id);
+        if (auditPlanDraft.id === plan.id) auditPlanDraft = emptyAuditPlanDraft();
+        if (selectedPlanId === plan.id) selectedPlanId = "";
+        await saveChecklistSettings();
+        renderAuditPlans();
+        renderNav();
+        showToast("ลบแผนการตรวจแล้ว");
+        return;
+      }
+      if (action === "start") {
+        audit = createAudit(plan.auditType);
+        audit.planId = plan.id;
+        audit.meta.site = plan.site;
+        audit.meta.department = plan.zone;
+        audit.meta.area = plan.area;
+        audit.meta.auditDate = plan.plannedDate || today();
+        audit.meta.auditMonth = plan.month || audit.meta.auditDate.slice(0, 7);
+        audit.meta.auditor = currentProfile?.display_name || currentProfile?.email || plan.auditor || "";
+        activateAuditChecklist();
+        await saveNow();
+        if (isAdmin && plan.status === "planned") {
+          plan.status = "in_progress";
+          plan.updatedAt = new Date().toISOString();
+          await saveChecklistSettings();
+        }
+        navigate("meta");
+        showToast(`เริ่มแบบตรวจตามแผน ${plan.area}`);
+      }
     });
     els.itemSearch.addEventListener("input", () => { searchTerm = els.itemSearch.value; renderChecklist(); });
     els.findingFilter.addEventListener("change", () => { findingsOnly = els.findingFilter.checked; renderChecklist(); });
@@ -2191,7 +2471,7 @@
       }
       if (action === "export") {
         const audits = await listAudits();
-        const payload = { schemaVersion: 8, exportedAt: new Date().toISOString(), checklists: checklistSets, masterData, siteZoneLocations, siteZoneChecklistTypes, dashboardManualData, audits };
+        const payload = { schemaVersion: 9, exportedAt: new Date().toISOString(), checklists: checklistSets, masterData, siteZoneLocations, siteZoneChecklistTypes, dashboardManualData, auditPlans, audits };
         downloadBlob(JSON.stringify(payload, null, 2), `KCG-GHP-System-Backup-${today()}.json`, "application/json;charset=utf-8");
         showToast("ดาวน์โหลดข้อมูลระบบแล้ว");
         return;
@@ -2449,12 +2729,14 @@
     els.completeButton.addEventListener("click", completeAudit);
     els.mobileNextButton.addEventListener("click", async () => {
       if (currentStep === "dashboard") navigate("meta");
+      else if (currentStep === "plan") navigate("dashboard");
       else if (currentStep === "defects") navigate("dashboard");
       else if (currentStep === "admin") navigate("dashboard");
       else if (currentStep === "meta") enterDefectEntry();
       else navigate("dashboard");
     });
     els.historyButton.addEventListener("click", showHistory);
+    els.auditPlanButton.addEventListener("click", () => navigate("plan"));
     els.historyList.addEventListener("click", async (event) => {
       const item = event.target.closest("[data-history-id]");
       if (!item) return;
@@ -2489,10 +2771,10 @@
   async function init() {
     Object.assign(els, {
       authGate: $("authGate"), authForm: $("authForm"), authEmail: $("authEmail"), authPasswordField: $("authPasswordField"), authPassword: $("authPassword"), authModeToggle: $("authModeToggle"), authSubmit: $("authSubmit"), authMessage: $("authMessage"),
-      homeButton: $("homeButton"), historyButton: $("historyButton"), themeToggle: $("themeToggle"), saveStatus: $("saveStatus"), cloudStatus: $("cloudStatus"),
+      homeButton: $("homeButton"), historyButton: $("historyButton"), auditPlanButton: $("auditPlanButton"), themeToggle: $("themeToggle"), saveStatus: $("saveStatus"), cloudStatus: $("cloudStatus"),
       userButton: $("userButton"),
       progressText: $("progressText"), progressBar: $("progressBar"), progressHint: $("progressHint"),
-      sectionNav: $("sectionNav"), scoringButton: $("scoringButton"), dashboardView: $("dashboardView"), metaView: $("metaView"), checklistView: $("checklistView"), defectsView: $("defectsView"), adminView: $("adminView"),
+      sectionNav: $("sectionNav"), scoringButton: $("scoringButton"), dashboardView: $("dashboardView"), planView: $("planView"), metaView: $("metaView"), checklistView: $("checklistView"), defectsView: $("defectsView"), adminView: $("adminView"),
       sectionEyebrow: $("sectionEyebrow"), sectionTitle: $("sectionTitle"), sectionSubtitle: $("sectionSubtitle"), sectionScore: $("sectionScore"),
       itemSearch: $("itemSearch"), findingFilter: $("findingFilter"), checklist: $("checklist"), emptyState: $("emptyState"),
       overallScore: $("overallScore"), resultBadge: $("resultBadge"), exportButton: $("exportButton"), completeButton: $("completeButton"),
