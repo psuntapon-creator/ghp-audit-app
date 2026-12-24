@@ -13,7 +13,7 @@
     <script src="supabase-config.js?v=secure-login-3" defer></script>
     <script src="data.js?v=secure-login-3" defer></script>
     <script src="checklist-types.js?v=secure-login-3" defer></script>
-    <script src="app.js?v=audit-plan-rev1" defer></script>
+    <script src="app.js?v=verified-email-return" defer></script>
   </head>
   <body class="auth-required">
     <section class="auth-gate" id="authGate" aria-labelledby="authTitle">
@@ -21,15 +21,15 @@
         <img class="auth-logo" src="https://www.kcgcorporation.com/themes/default/assets/static/images/logo.svg" alt="KCG Corporation" />
         <span class="eyebrow">Quality System · Secure Access</span>
         <h1 id="authTitle">KCG GHP Audit Report</h1>
-        <p>ครั้งแรกให้ยืนยันอีเมลบริษัทผ่านลิงก์ที่ได้รับ หลังจากนั้นอุปกรณ์เดิมจะจดจำการเข้าสู่ระบบให้อัตโนมัติ</p>
+        <p>ครั้งแรกให้เปิดลิงก์ยืนยันจากอีเมลบริษัท ครั้งถัดไปบนเบราว์เซอร์เดิม ให้ใช้อีเมลเดิมและกดเข้าสู่ระบบ</p>
         <form id="authForm" class="auth-form">
           <label class="field"><span>อีเมลบริษัท KCG</span><input id="authEmail" name="email" type="email" inputmode="email" autocomplete="email" required placeholder="name@kcgcorporation.com" /></label>
           <label class="field" id="authPasswordField" hidden><span>รหัสผู้ดูแลระบบ</span><input id="authPassword" name="password" type="password" autocomplete="current-password" disabled placeholder="กรอกรหัสผู้ดูแลระบบ" /></label>
-          <button class="button primary" id="authSubmit" type="submit">ส่งลิงก์เข้าสู่ระบบ</button>
-          <button class="auth-mode-toggle" id="authModeToggle" type="button">เข้าสู่ระบบผู้ดูแลด้วยรหัส</button>
+          <button class="button primary" id="authSubmit" type="submit" disabled>ส่งลิงก์ยืนยันอีเมล</button>
+          <button class="auth-mode-toggle" id="authModeToggle" type="button" disabled>เข้าสู่ระบบผู้ดูแลด้วยรหัส</button>
         </form>
         <div class="auth-message" id="authMessage" role="status">อนุญาตเฉพาะอีเมล @kcgcorporation.com</div>
-        <small>หากเปลี่ยนอุปกรณ์ ล้างข้อมูลเบราว์เซอร์ หรือออกจากระบบ จะต้องยืนยันผ่านลิงก์อีกครั้งเพื่อความปลอดภัย</small>
+        <small>หากเปลี่ยนเบราว์เซอร์ ออกจากระบบ หรือเซสชันหมดอายุ ให้ขอลิงก์ยืนยันใหม่</small>
       </div>
     </section>
     <header class="topbar">

@@ -141,6 +141,7 @@
   let currentProfile = null;
   let accessCheckTimer = null;
   let authMode = "magic";
+  let returningEmail = "";
   const photoUrlCache = new Map();
 
   function updateCloudStatus(mode, text) {
@@ -156,66 +157,100 @@
       return false;
     }
     try {
+      const authRedirect = new URLSearchParams(location.search).has("code")
+        || new URLSearchParams(location.hash.slice(1)).has("access_token");
       cloudClient = window.supabase.createClient(config.url, config.publishableKey, {
         auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
       });
       const { data: { session }, error: sessionError } = await cloudClient.auth.getSession();
       if (sessionError) throw sessionError;
-      if (session?.user?.is_anonymous) {
-        await clearLocalSecureData();
-        await cloudClient.auth.signOut({ scope: "local" });
-        showAuthGate("กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", "");
-        return false;
-      }
-      if (!session?.user) {
+      if (session?.user && !session.user.is_anonymous && isAllowedEmail(session.user.email)) {
+        returningEmail = normalizeLoginEmail(session.user.email);
+        els.authEmail.value = returningEmail;
+        if (authRedirect) return await openAuthenticatedApp(returningEmail);
+        showAuthGate("ใช้อีเมลเดิมแล้วกดเข้าสู่ระบบได้เลย");
+      } else {
+        if (session?.user) {
+          await clearLocalSecureData();
+          await cloudClient.auth.signOut({ scope: "local" });
+        }
         const notice = localStorage.getItem(AUTH_NOTICE_KEY);
         localStorage.removeItem(AUTH_NOTICE_KEY);
-        showAuthGate(notice || "กรุณาเข้าสู่ระบบด้วยอีเมลบริษัท", notice ? "error" : "");
-        return false;
+        showAuthGate(notice || "กรอกอีเมลบริษัทเพื่อรับลิงก์ยืนยัน", notice ? "error" : "");
       }
-      const email = String(session.user.email || "").toLowerCase();
-      if (!isAllowedEmail(email)) {
-        await clearLocalSecureData();
-        await cloudClient.auth.signOut({ scope: "local" });
-        showAuthGate(`อนุญาตเฉพาะอีเมล @${ALLOWED_EMAIL_DOMAIN}`, "error");
-        return false;
-      }
-      const { data: profile, error: profileError } = await cloudClient.from("profiles")
-        .select("user_id,email,display_name,role,active")
-        .eq("user_id", session.user.id)
-        .maybeSingle();
-      if (profileError) throw profileError;
-      if (!profile?.active) {
-        await clearLocalSecureData();
-        await cloudClient.auth.signOut({ scope: "local" });
-        showAuthGate("อีเมลนี้ไม่มีสิทธิ์เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "error");
-        return false;
-      }
-      currentUser = session.user;
-      currentProfile = profile;
-      cloudUserId = session.user.id;
-      isAdmin = profile.role === "admin";
-      localStorage.setItem(VERIFIED_EMAIL_KEY, email);
-      await resetLocalAuditCacheForUser(cloudUserId);
-      cloudReady = true;
-      document.body.classList.remove("auth-required");
-      const initials = (profile.display_name || email).trim().slice(0, 2).toUpperCase();
-      if (els.userButton) {
-        els.userButton.textContent = initials || "KCG";
-        els.userButton.title = `${profile.display_name || email} · ${isAdmin ? "Admin" : "Auditor"}`;
-      }
-      updateCloudStatus("", "Cloud เชื่อมต่อแล้ว");
-      return true;
     } catch (error) {
-      console.error("Unable to connect Supabase", error);
-      cloudReady = false;
-      showAuthGate("ไม่สามารถตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง", "error");
-      return false;
+      console.error("Unable to restore Supabase session", error);
+      showAuthGate("ไม่สามารถตรวจสอบการเข้าสู่ระบบ กรุณาลองอีกครั้ง", "error");
     }
   }
 
+  async function openAuthenticatedApp(expectedEmail) {
+    const { data: { user }, error } = await cloudClient.auth.getUser();
+    if (error) throw error;
+    const email = normalizeLoginEmail(user?.email);
+    if (!user || user.is_anonymous || !user.email_confirmed_at || !isAllowedEmail(email) || email !== expectedEmail) {
+      showAuthGate("กรุณายืนยันอีเมลบริษัทที่ใช้เข้าสู่ระบบ", "error");
+      return false;
+    }
+    const { data: profile, error: profileError } = await cloudClient.from("profiles")
+      .select("user_id,email,display_name,role,active")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    if (!profile?.active) {
+      returningEmail = "";
+      await clearLocalSecureData();
+      await cloudClient.auth.signOut({ scope: "local" });
+      showAuthGate("อีเมลนี้ไม่มีสิทธิ์เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ", "error");
+      return false;
+    }
+    await resetLocalAuditCacheForUser(user.id);
+    localStorage.setItem(VERIFIED_EMAIL_KEY, email);
+    currentUser = user;
+    currentProfile = profile;
+    cloudUserId = user.id;
+    isAdmin = profile.role === "admin";
+    cloudReady = true;
+    try {
+      await loadChecklistSettings();
+      try {
+        await loadAuditPlans();
+      } catch (error) {
+        console.error("Unable to load audit plans", error);
+        showToast("โหลดแผนการตรวจส่วนกลางไม่สำเร็จ");
+      }
+      const audits = await listAudits();
+      audit = audits[0] || createAudit();
+      await cacheAuditPhotoUrls(audit);
+      activateAuditChecklist();
+    } catch (error) {
+      cloudReady = false;
+      throw error;
+    }
+    const initials = (profile.display_name || email).trim().slice(0, 2).toUpperCase();
+    els.userButton.textContent = initials || "KCG";
+    els.userButton.title = `${profile.display_name || email} · ${isAdmin ? "Admin" : "Auditor"}`;
+    bindEvents();
+    startAccessMonitor();
+    cloudClient.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT" && cloudReady) {
+        cloudReady = false;
+        showAuthGate("กรุณาเข้าสู่ระบบอีกครั้ง");
+        location.reload();
+      }
+    });
+    updateCloudStatus("", "Cloud เชื่อมต่อแล้ว");
+    document.body.classList.remove("auth-required");
+    navigate("dashboard");
+    return true;
+  }
+
+  function normalizeLoginEmail(email) {
+    return String(email || "").trim().toLowerCase();
+  }
+
   function isAllowedEmail(email) {
-    return String(email || "").trim().toLowerCase().endsWith(`@${ALLOWED_EMAIL_DOMAIN}`);
+    return normalizeLoginEmail(email).endsWith(`@${ALLOWED_EMAIL_DOMAIN}`);
   }
 
   function showAuthGate(message, mode = "") {
@@ -271,25 +306,32 @@
 
   function bindAuthEvents() {
     els.authEmail.value = localStorage.getItem(VERIFIED_EMAIL_KEY) || "";
+    const refreshButtonLabel = () => {
+      const matchesSession = returningEmail && normalizeLoginEmail(els.authEmail.value) === returningEmail;
+      els.authSubmit.textContent = authMode === "admin" ? "เข้าสู่ระบบผู้ดูแล"
+        : matchesSession ? "เข้าสู่ระบบ" : "ส่งลิงก์ยืนยันอีเมล";
+    };
     const setAuthMode = (mode) => {
       authMode = mode === "admin" ? "admin" : "magic";
       const isAdminMode = authMode === "admin";
       els.authPasswordField.hidden = !isAdminMode;
       els.authPassword.disabled = !isAdminMode;
       els.authPassword.required = isAdminMode;
-      els.authSubmit.textContent = isAdminMode ? "เข้าสู่ระบบผู้ดูแล" : "ส่งลิงก์เข้าสู่ระบบ";
       els.authModeToggle.textContent = isAdminMode ? "กลับไปใช้ลิงก์ยืนยันอีเมล" : "เข้าสู่ระบบผู้ดูแลด้วยรหัส";
       if (isAdminMode && !els.authEmail.value.trim()) els.authEmail.value = ADMIN_EMAIL;
+      refreshButtonLabel();
       showAuthGate(isAdminMode ? "สำหรับบัญชีผู้ดูแลระบบที่กำหนดไว้เท่านั้น" : `อนุญาตเฉพาะอีเมล @${ALLOWED_EMAIL_DOMAIN}`, "");
     };
     els.authModeToggle.addEventListener("click", () => {
       setAuthMode(authMode === "admin" ? "magic" : "admin");
       (authMode === "admin" ? els.authPassword : els.authEmail).focus();
     });
+    els.authEmail.addEventListener("input", refreshButtonLabel);
     els.authForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (!cloudClient || els.authSubmit.disabled || cloudReady) return;
       const formData = new FormData(els.authForm);
-      const email = String(formData.get("email") || "").trim().toLowerCase();
+      const email = normalizeLoginEmail(formData.get("email"));
       if (!isAllowedEmail(email)) {
         showAuthGate(`กรุณาใช้อีเมล @${ALLOWED_EMAIL_DOMAIN} เท่านั้น`, "error");
         els.authEmail.focus();
@@ -301,32 +343,47 @@
         return;
       }
       els.authSubmit.disabled = true;
-      els.authSubmit.textContent = authMode === "admin" ? "กำลังตรวจสอบ..." : "กำลังส่งลิงก์...";
-      showAuthGate(authMode === "admin" ? "กำลังตรวจสอบบัญชีผู้ดูแล" : "กำลังส่งลิงก์เข้าสู่ระบบ", "");
+      els.authModeToggle.disabled = true;
+      els.authEmail.readOnly = true;
+      els.authSubmit.textContent = "กำลังตรวจสอบ…";
+      let sendingLink = false;
       try {
         if (authMode === "admin") {
           const password = String(formData.get("password") || "");
           const { error } = await cloudClient.auth.signInWithPassword({ email, password });
           if (error) throw error;
-          localStorage.setItem(VERIFIED_EMAIL_KEY, email);
-          location.reload();
+          if (await openAuthenticatedApp(email)) els.authPassword.value = "";
           return;
         }
+        const { data: { session }, error: sessionError } = await cloudClient.auth.getSession();
+        if (sessionError) throw sessionError;
+        returningEmail = session?.user && !session.user.is_anonymous ? normalizeLoginEmail(session.user.email) : "";
+        if (returningEmail === email) {
+          await openAuthenticatedApp(email);
+          return;
+        }
+        sendingLink = true;
+        els.authSubmit.textContent = "กำลังส่งลิงก์…";
+        showAuthGate("กำลังส่งลิงก์ยืนยันอีเมล");
         const redirectTo = `${location.origin}${location.pathname}`;
         const { error } = await cloudClient.auth.signInWithOtp({
           email,
           options: { shouldCreateUser: true, emailRedirectTo: redirectTo },
         });
         if (error) throw error;
-        showAuthGate("ส่งลิงก์ยืนยันแล้ว กรุณาเปิดอีเมลและกดลิงก์ในครั้งแรก อุปกรณ์นี้จะจดจำ Session หลังยืนยันสำเร็จ", "success");
+        showAuthGate("ส่งลิงก์แล้ว กรุณาเปิดลิงก์จากอีเมลด้วยเบราว์เซอร์ที่ใช้แอป", "success");
       } catch (error) {
-        console.error("Unable to send sign-in link", error);
-        showAuthGate("ส่งลิงก์ไม่สำเร็จ กรุณาตรวจสอบอีเมลหรือลองใหม่", "error");
+        console.error("Unable to sign in", error);
+        showAuthGate(sendingLink ? "ส่งลิงก์ไม่สำเร็จ กรุณาตรวจสอบอีเมลหรือลองใหม่"
+          : "เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบข้อมูลแล้วลองใหม่", "error");
       } finally {
         els.authSubmit.disabled = false;
-        els.authSubmit.textContent = authMode === "admin" ? "เข้าสู่ระบบผู้ดูแล" : "ส่งลิงก์เข้าสู่ระบบ";
+        els.authModeToggle.disabled = false;
+        els.authEmail.readOnly = false;
+        refreshButtonLabel();
       }
     });
+    return refreshButtonLabel;
   }
 
   async function listUserProfiles() {
@@ -2955,22 +3012,11 @@
     applyTheme(savedTheme === "dark" || savedTheme === "light" ? savedTheme : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
     try {
       db = await openDatabase();
-      bindAuthEvents();
-      if (!(await initCloudDatabase())) return;
-      await loadChecklistSettings();
-      try {
-        await loadAuditPlans();
-      } catch (error) {
-        console.error("Unable to load audit plans", error);
-        showToast("โหลดแผนการตรวจส่วนกลางไม่สำเร็จ");
-      }
-      const audits = await listAudits();
-      audit = audits[0] || createAudit();
-      await cacheAuditPhotoUrls(audit);
-      activateAuditChecklist();
-      bindEvents();
-      startAccessMonitor();
-      navigate("dashboard");
+      const refreshAuthButton = bindAuthEvents();
+      await initCloudDatabase();
+      els.authSubmit.disabled = !cloudClient;
+      els.authModeToggle.disabled = !cloudClient;
+      refreshAuthButton();
     } catch (error) {
       console.error(error);
       document.body.innerHTML = `<div style="max-width:560px;margin:80px auto;padding:24px;font-family:Tahoma"><h1>ไม่สามารถเปิดพื้นที่จัดเก็บข้อมูล</h1><p>กรุณาเปิดแอปผ่านเบราว์เซอร์ปกติ หรือใช้คำสั่ง <code>npm start</code> แล้วเปิด http://127.0.0.1:4173</p></div>`;
