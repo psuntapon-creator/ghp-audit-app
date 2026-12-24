@@ -8,13 +8,12 @@
     <title>KCG GHP Audit Report</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <script>try{document.documentElement.dataset.theme=localStorage.getItem("ghp-color-theme")||((matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light")}catch(e){document.documentElement.dataset.theme="light"}</script>
-    <link rel="stylesheet" href="styles.css?v=audit-plan-calendar-1" />
+    <link rel="stylesheet" href="styles.css?v=audit-plan-rev1" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
     <script src="supabase-config.js?v=secure-login-3" defer></script>
     <script src="data.js?v=secure-login-3" defer></script>
     <script src="checklist-types.js?v=secure-login-3" defer></script>
-    <script src="audit-plan-2027.js?v=audit-plan-2" defer></script>
-    <script src="app.js?v=audit-plan-calendar-1" defer></script>
+    <script src="app.js?v=audit-plan-rev1" defer></script>
   </head>
   <body class="auth-required">
     <section class="auth-gate" id="authGate" aria-labelledby="authTitle">
@@ -105,6 +104,10 @@
             </label>
           </div>
 
+          <details class="prior-findings" open>
+            <summary>ข้อบกพร่องจากการตรวจก่อนหน้า</summary>
+            <div data-prior-findings aria-live="polite"></div>
+          </details>
           <div class="checklist" id="checklist"></div>
           <div class="empty-state" id="emptyState" hidden>ไม่พบรายการที่ตรงกับตัวกรอง</div>
         </section>
